@@ -250,7 +250,7 @@ jobs:
       source_revision: ${{ github.sha }}
     secrets: inherit
   release-tag:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.containerize.outputs.release-tag != '' || needs.containerize.outputs.baseline-tag != '') }}
+    if: ${{ !cancelled() && needs.containerize.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.containerize.outputs.release-tag != '' || needs.containerize.outputs.baseline-tag != '') }}
     needs:
       - containerize
     uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/release-tag.yml@a65b68afb7c633b7fa814d12be4ac4b88081429a # automatic production tags
