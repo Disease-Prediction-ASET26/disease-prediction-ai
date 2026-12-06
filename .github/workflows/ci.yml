@@ -21,6 +21,44 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lint: ${{ steps.scope.outputs.lint }}
+      build: ${{ steps.scope.outputs.build }}
+      unit_test: ${{ steps.scope.outputs.unit_test }}
+      owasp: ${{ steps.scope.outputs.owasp }}
+      containerize: ${{ steps.scope.outputs.containerize }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: Disease-Prediction-ASET26/disease-prediction-ci
+        ref: a65b68afb7c633b7fa814d12be4ac4b88081429a
+        path: shared-ci
+        persist-credentials: false
+    - uses: ./shared-ci/actions/change-scope
+      id: scope
+      with:
+        event-file: ${{ github.event_path }}
+        event-name: ${{ github.event_name }}
+        ref: ${{ github.ref }}
+        config: |
+          {
+            "all": [".github/workflows/**"],
+            "checks": {
+              "lint": ["prediction_service/**", "requirements*.txt", "pytest.ini"],
+              "build": ["prediction_service/**", "requirements*.txt"],
+              "unit_test": ["prediction_service/**", "tests/**", "requirements*.txt", "pytest.ini"],
+              "owasp": ["requirements*.txt", "owasp-suppression.xml"],
+              "containerize": ["Dockerfile*", "prediction_service/**", "requirements-runtime.txt", "VERSION", "scripts/**", "download-model-assets.py", "model-assets.json", "model-release-*.json"]
+            }
+          }
   workflow-lint:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed' }}
@@ -38,8 +76,9 @@ jobs:
     permissions:
       contents: read
   lint:
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: ${{ needs.changes.outputs.lint == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed' }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -55,8 +94,9 @@ jobs:
         python -m pip install ruff==0.17.3
         ruff check --isolated prediction_service
   build:
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: ${{ needs.changes.outputs.build == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed' }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -72,8 +112,9 @@ jobs:
         python -m compileall -q prediction_service
         echo "Prediction service source compiles successfully." >> "$GITHUB_STEP_SUMMARY"
   unit-test:
-    if: ${{ ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: ${{ needs.changes.outputs.unit_test == 'true' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed') }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -107,6 +148,7 @@ jobs:
   integration-test:
     if: ${{ ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed') && false }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -120,6 +162,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs:
+    - changes
     - build
     - unit-test
     steps:
@@ -151,9 +194,10 @@ jobs:
           -Dsonar.qualitygate.wait=true
           -Dsonar.python.coverage.reportPaths=coverage.xml
   owasp:
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: ${{ needs.changes.outputs.owasp == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed' }}
     needs:
+    - changes
     - build
     uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/dependency-scan.yml@fcc942bf43906f471e09e61036b265ed68c3bc08 # shared advisory policy
     permissions:
@@ -166,11 +210,11 @@ jobs:
     name: containerize / scan
     if: ${{ !cancelled() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name
       == github.repository) && github.event.action != 'closed') && !contains(needs.*.result,
-      'failure') && !contains(needs.*.result, 'cancelled') && needs['workflow-lint'].result == 'success' && needs['lint'].result
-      == 'success' && needs['secret-scan'].result == 'success' && needs['build'].result == 'success' && needs['owasp'].result == 'success' && (!(vars.SONAR_ENABLED
+      'failure') && !contains(needs.*.result, 'cancelled') && needs['workflow-lint'].result == 'success' && needs['secret-scan'].result == 'success' && needs.changes.outputs.containerize == 'true' && (needs.changes.outputs.lint != 'true' || needs.lint.result == 'success') && (needs.changes.outputs.build != 'true' || needs.build.result == 'success') && (needs.changes.outputs.unit_test != 'true' || needs['unit-test'].result == 'success') && (needs.changes.outputs.owasp != 'true' || needs.owasp.result == 'success') && (!(vars.SONAR_ENABLED
       == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || needs.sonarqube.result
       == 'success') }}
     needs:
+    - changes
     - workflow-lint
     - secret-scan
     - lint
@@ -179,7 +223,7 @@ jobs:
     - integration-test
     - sonarqube
     - owasp
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@aeed2f2a56af2c9e3935cecd6c66e761de546857 # SemVer multi-platform publisher
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@a65b68afb7c633b7fa814d12be4ac4b88081429a # automatic SemVer publisher
     permissions:
       contents: read
       packages: write
@@ -191,7 +235,7 @@ jobs:
       version-file: VERSION
   model-runtime:
     name: model-runtime / publish
-    if: ${{ !cancelled() && needs.containerize.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    if: ${{ !cancelled() && needs.containerize.result == 'success' && needs.containerize.outputs.image-reference != '' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     needs:
       - containerize
     uses: ./.github/workflows/publish-model-runtime.yml
@@ -205,12 +249,24 @@ jobs:
       source_branch: develop
       source_revision: ${{ github.sha }}
     secrets: inherit
+  release-tag:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.containerize.outputs.release-tag != '' || needs.containerize.outputs.baseline-tag != '') }}
+    needs:
+      - containerize
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/release-tag.yml@a65b68afb7c633b7fa814d12be4ac4b88081429a # automatic production tags
+    permissions:
+      contents: write
+    with:
+      release-tag: ${{ needs.containerize.outputs.release-tag }}
+      baseline-tag: ${{ needs.containerize.outputs.baseline-tag }}
+      baseline-sha: ${{ needs.containerize.outputs.baseline-sha }}
   ci:
     if: ${{ always() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name ==
       github.repository || github.event.pull_request.base.ref == 'main') && github.event.action != 'closed') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     needs:
+    - changes
     - workflow-lint
     - secret-scan
     - lint
@@ -221,6 +277,7 @@ jobs:
     - owasp
     - containerize
     - model-runtime
+    - release-tag
     steps:
     - name: Require develop promotion to main
       env:
@@ -237,6 +294,5 @@ jobs:
     - uses: Disease-Prediction-ASET26/disease-prediction-ci/actions/ci-summary@8651d87e2c9a0dfcb55fcad9b8e9dfe9885cb75f # pinned shared action
       with:
         needs: ${{ toJSON(needs) }}
-        disabled: '{"integration-test": "The AI test suite is run in unit-test.", "sonarqube": "Main-only. Configure SONAR_HOST_URL, SONAR_PROJECT_KEY, SONAR_TOKEN and enable SONAR_ENABLED.", "model-runtime": "Published from develop CI; production runtime publication follows CI on main."}'
-        enabled: ${{ format('["workflow-lint","secret-scan","lint","build","unit-test","owasp","containerize"{0}{1}]', (vars.SONAR_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
-          github.event_name != 'pull_request') && ',"sonarqube"' || '', (github.event_name == 'push' && github.ref == 'refs/heads/develop') && ',"model-runtime"' || '') }}
+        disabled: '{"lint":"No matching application files changed on develop.","build":"No matching application files changed on develop.","unit-test":"No matching application files changed on develop.","integration-test":"The AI test suite is run in unit-test.","owasp":"No dependency files changed on develop.","containerize":"No image inputs changed on develop.","sonarqube":"Main-only. Configure SONAR_HOST_URL, SONAR_PROJECT_KEY, SONAR_TOKEN and enable SONAR_ENABLED.","model-runtime":"Runs after an AI base image is published from develop.","release-tag":"Runs after a production version is published."}'
+        enabled: ${{ format('["changes","workflow-lint","secret-scan"{0}{1}{2}{3}{4}{5}{6}{7}]', needs.changes.outputs.lint == 'true' && ',"lint"' || '', needs.changes.outputs.build == 'true' && ',"build"' || '', needs.changes.outputs.unit_test == 'true' && ',"unit-test"' || '', needs.changes.outputs.owasp == 'true' && ',"owasp"' || '', needs.changes.outputs.containerize == 'true' && ',"containerize"' || '', (vars.SONAR_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && ',"sonarqube"' || '', (github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.containerize.outputs.image-reference != '') && ',"model-runtime"' || '', (github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.containerize.outputs.release-tag != '' || needs.containerize.outputs.baseline-tag != '')) && ',"release-tag"' || '') }}
