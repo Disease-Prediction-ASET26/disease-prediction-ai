@@ -39,7 +39,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: Disease-Prediction-ASET26/disease-prediction-ci
-        ref: 5611b550ecec9178e7eeea624a9c3f3c51e58d80
+        ref: 05b5974f8a5ffb78f75d40e8dbe96732f9ee37fb
         path: shared-ci
         persist-credentials: false
     - uses: ./shared-ci/actions/change-scope
@@ -223,7 +223,7 @@ jobs:
     - integration-test
     - sonarqube
     - owasp
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@5611b550ecec9178e7eeea624a9c3f3c51e58d80 # automatic SemVer publisher
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@05b5974f8a5ffb78f75d40e8dbe96732f9ee37fb # automatic SemVer publisher
     permissions:
       contents: read
       packages: write
@@ -253,7 +253,7 @@ jobs:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.containerize.outputs.release-tag != '' || needs.containerize.outputs.baseline-tag != '') }}
     needs:
       - containerize
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/release-tag.yml@5611b550ecec9178e7eeea624a9c3f3c51e58d80 # automatic production tags
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/release-tag.yml@05b5974f8a5ffb78f75d40e8dbe96732f9ee37fb # automatic production tags
     permissions:
       contents: write
     with:
