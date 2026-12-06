@@ -549,7 +549,7 @@ jobs:
           printf 'number=%s\nhead-sha=%s\n' "$number" "$head_sha" >> "$GITHUB_OUTPUT"
       - name: Merge the validated GitOps update
         if: ${{ steps.gitops-pr.outputs.number != '' }}
-        uses: Disease-Prediction-ASET26/disease-prediction-ci/actions/merge-gitops@aeed2f2a56af2c9e3935cecd6c66e761de546857
+        uses: Disease-Prediction-ASET26/disease-prediction-ci/actions/merge-gitops@232127f9fba5453aac7db4c00f1f9fe8a2014f71
         with:
           token: ${{ steps.gitops-token.outputs.token }}
           number: ${{ steps.gitops-pr.outputs.number }}
