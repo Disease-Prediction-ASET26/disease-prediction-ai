@@ -62,6 +62,7 @@ jobs:
       source-revision: ${{ steps.target.outputs.source-revision }}
       version: ${{ steps.target.outputs.version }}
       image-tag: ${{ steps.target.outputs.image-tag }}
+      publish-runtime: ${{ steps.target.outputs.publish-runtime }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -71,11 +72,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.source_revision || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Disease-Prediction-ASET26/disease-prediction-ci
-          ref: aeed2f2a56af2c9e3935cecd6c66e761de546857
+          ref: a65b68afb7c633b7fa814d12be4ac4b88081429a
           path: shared-ci
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -114,13 +116,20 @@ jobs:
               echo "A newer $SOURCE_BRANCH commit exists; skip this superseded release." >&2
               exit 1
             fi
-            base_tag="$(python3 shared-ci/actions/registry/version.py VERSION --event-file "$GITHUB_EVENT_PATH" --ref "$SOURCE_REF" --sha "$source_revision" --run-id "$CI_RUN_ID" --run-attempt "$CI_RUN_ATTEMPT" | sed -n 's/^tag=//p')"
+            version_output="$(python3 shared-ci/actions/registry/version.py VERSION --event-file "$GITHUB_EVENT_PATH" --ref "$SOURCE_REF" --sha "$source_revision" --run-id "$RUNTIME_RUN_ID" --run-attempt "$RUNTIME_RUN_ATTEMPT")"
+            if ! grep -q '^is-release-commit=true$' <<< "$version_output"; then
+              echo 'This main CI run did not create a production version tag; skip model-runtime publishing.'
+              echo 'publish-runtime=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            base_tag="$(sed -n 's/^tag=//p' <<< "$version_output")"
             base_digest="$(docker buildx imagetools inspect "$base_repo:$base_tag" | awk '/^Digest:/ {print $2; exit}')"
             base_image="$base_repo:$base_tag@$base_digest"
           else
             channel="$INPUT_CHANNEL"
             source_revision="$SOURCE_REVISION"
             base_image="$INPUT_BASE_IMAGE"
+            version_output="$(python3 shared-ci/actions/registry/version.py VERSION --event-file "$GITHUB_EVENT_PATH" --ref "$SOURCE_REF" --sha "$source_revision" --run-id "$RUNTIME_RUN_ID" --run-attempt "$RUNTIME_RUN_ATTEMPT")"
           fi
           case "$SOURCE_BRANCH:$channel" in
             develop:dev|main:prod) ;;
@@ -137,7 +146,6 @@ jobs:
             echo "Manual releases must use the classifier pinned in model-release-$channel.json." >&2
             exit 1
           fi
-          version_output="$(python3 shared-ci/actions/registry/version.py VERSION --event-file "$GITHUB_EVENT_PATH" --ref "$SOURCE_REF" --sha "$source_revision" --run-id "$RUNTIME_RUN_ID" --run-attempt "$RUNTIME_RUN_ATTEMPT")"
           version="$(sed -n 's/^version=//p' <<< "$version_output")"
           image_tag="$(sed -n 's/^tag=//p' <<< "$version_output")"
           [[ -n "$version" && -n "$image_tag" ]]
@@ -182,7 +190,7 @@ jobs:
                   labels.get('org.opencontainers.image.source') != f'https://github.com/{repository}'):
                   raise SystemExit(f'{platform} base image does not match the source revision')
           PY
-          printf 'channel=%s\nbase-image=%s\nclassifier-image=%s\nclassifier-sha256=%s\nsource-branch=%s\nsource-revision=%s\nversion=%s\nimage-tag=%s\n' \
+          printf 'channel=%s\nbase-image=%s\nclassifier-image=%s\nclassifier-sha256=%s\nsource-branch=%s\nsource-revision=%s\nversion=%s\nimage-tag=%s\npublish-runtime=true\n' \
             "$channel" "$base_image" "$classifier_image" "$classifier_sha256" "$SOURCE_BRANCH" "$source_revision" "$version" "$image_tag" >> "$GITHUB_OUTPUT"
       - name: Retrieve and verify the reviewed classifier
         env:
@@ -227,6 +235,7 @@ jobs:
 
   build:
     needs: prepare
+    if: ${{ needs.prepare.outputs.publish-runtime == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -305,6 +314,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.publish-runtime == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -418,6 +428,7 @@ jobs:
 
   update-gitops:
     name: Update GitOps image reference
+    if: ${{ needs.prepare.outputs.publish-runtime == 'true' }}
     needs: [prepare, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
