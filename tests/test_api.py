@@ -507,3 +507,144 @@ def test_followup_flags_confirmed_emergency_symptoms(client):
     body = response.json()
     assert body["highest_urgency"] == "EMERGENCY"
     assert body["red_flags"][0]["matched_symptoms"] == ["chest_pain", "sweating"]
+
+
+def test_build_associations_prefers_baked_json(tmp_path, monkeypatch):
+    from prediction_service import api
+
+    frequencies = {"Flu": {"high_fever": 1.0, "cough": 1.0}}
+    artifact = tmp_path / "associations.json"
+    SymptomAssociationIndex.from_frequencies(frequencies).save_json(artifact)
+
+    monkeypatch.setenv("DISEASE_ASSOCIATIONS_PATH", str(artifact))
+    monkeypatch.delenv("DISEASE_DATASET_PATH", raising=False)
+    api._build_associations.cache_clear()
+    try:
+        index = api._build_associations()
+    finally:
+        api._build_associations.cache_clear()
+
+    assert index.has("Flu")
+    assert index.symptoms_for("Flu")["high_fever"] == 1.0
+
+
+def test_build_associations_falls_back_to_dataset_csv(tmp_path, monkeypatch):
+    import textwrap
+
+    from prediction_service import api
+
+    dataset = tmp_path / "dataset.csv"
+    dataset.write_text(
+        textwrap.dedent(
+            """
+            Disease,Symptom_1,Symptom_2
+            Flu,high_fever,cough
+            Flu,high_fever,cough
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+
+    # Point the associations env at a missing file (from_json then yields an
+    # empty index) and the dataset env at our CSV. With an explicit missing
+    # associations path, the loader uses that path and does not fall through to
+    # the CSV -- it returns an empty index by design.
+    monkeypatch.setenv("DISEASE_ASSOCIATIONS_PATH", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("DISEASE_DATASET_PATH", str(dataset))
+    api._build_associations.cache_clear()
+    try:
+        empty = api._build_associations()
+    finally:
+        api._build_associations.cache_clear()
+    assert not empty.has("Flu")
+
+    # With no associations env and no root default present, the CSV is used.
+    monkeypatch.delenv("DISEASE_ASSOCIATIONS_PATH", raising=False)
+    root_default = api.Path(api.__file__).resolve().parent.parent / "associations.json"
+    real_exists = api.Path.exists
+
+    def fake_exists(self):
+        if self == root_default:
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(api.Path, "exists", fake_exists)
+    api._build_associations.cache_clear()
+    try:
+        index = api._build_associations()
+    finally:
+        api._build_associations.cache_clear()
+    assert index.has("Flu")
+
+
+def test_build_knowledge_prefers_baked_json(tmp_path, monkeypatch):
+    from prediction_service import api
+    from prediction_service.knowledge import DiseaseKnowledgeBase
+
+    artifact = tmp_path / "disease_knowledge.json"
+    DiseaseKnowledgeBase.from_dict(
+        {
+            "descriptions": {"Fungal infection": "A skin infection."},
+            "precautions": {"Fungal infection": ["bath twice"]},
+        }
+    ).save_json(artifact)
+
+    monkeypatch.setenv("DISEASE_KNOWLEDGE_PATH", str(artifact))
+    api._build_knowledge.cache_clear()
+    try:
+        kb = api._build_knowledge()
+    finally:
+        api._build_knowledge.cache_clear()
+
+    assert kb.describe("Fungal infection") == "A skin infection."
+    assert kb.precautions_for("Fungal infection") == ["bath twice"]
+
+
+def test_build_knowledge_falls_back_to_csvs(tmp_path, monkeypatch):
+    import textwrap
+
+    from prediction_service import api
+
+    desc = tmp_path / "desc.csv"
+    desc.write_text(
+        textwrap.dedent(
+            """
+            Disease,Description
+            Malaria,A mosquito-borne disease.
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    prec = tmp_path / "prec.csv"
+    prec.write_text(
+        textwrap.dedent(
+            """
+            Disease,Precaution_1
+            Malaria,consult hospital
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("DISEASE_KNOWLEDGE_PATH", raising=False)
+    monkeypatch.setenv("DISEASE_DESCRIPTION_PATH", str(desc))
+    monkeypatch.setenv("DISEASE_PRECAUTION_PATH", str(prec))
+    root_default = (
+        api.Path(api.__file__).resolve().parent.parent / "disease_knowledge.json"
+    )
+    real_exists = api.Path.exists
+
+    def fake_exists(self):
+        if self == root_default:
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(api.Path, "exists", fake_exists)
+    api._build_knowledge.cache_clear()
+    try:
+        kb = api._build_knowledge()
+    finally:
+        api._build_knowledge.cache_clear()
+
+    assert kb.describe("Malaria") == "A mosquito-borne disease."
+    assert kb.precautions_for("Malaria") == ["consult hospital"]

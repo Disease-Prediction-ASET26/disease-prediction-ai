@@ -17,7 +17,7 @@ RUN python -m venv /opt/venv \
 ENV PATH="/opt/venv/bin:${PATH}"
 COPY requirements-runtime.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --index-url https://download.pytorch.org/whl/cpu torch==2.13.0 \
+    pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 \
     && pip install -r requirements-runtime.txt \
     && pip install "https://s3-us-west-2.amazonaws.com/ai2-s2-scispacy/releases/v0.5.4/en_ner_bc5cdr_md-0.5.4.tar.gz" \
     && pip uninstall -y pip
@@ -29,6 +29,8 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     LOG_LEVEL=info \
     CLINICALBERT_MODEL_PATH=/app/models/clinical-ner \
     MINILM_MODEL_PATH=/app/models/minilm \
+    DISEASE_ASSOCIATIONS_PATH=/app/associations.json \
+    DISEASE_KNOWLEDGE_PATH=/app/disease_knowledge.json \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 WORKDIR /app
@@ -43,6 +45,8 @@ RUN apt-get update \
     && chown -R app:app /app/models
 COPY --from=dependencies /opt/venv /opt/venv
 COPY --chown=app:app prediction_service ./prediction_service
+COPY --chown=app:app associations.json ./associations.json
+COPY --chown=app:app disease_knowledge.json ./disease_knowledge.json
 USER 10001:10001
 EXPOSE 8000
 CMD ["sh", "-c", "exec uvicorn prediction_service.api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level \"${LOG_LEVEL}\" --access-log"]
