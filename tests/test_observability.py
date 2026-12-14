@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import (
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from prediction_service import observability
@@ -142,3 +148,47 @@ def test_real_app_does_not_enable_framework_instrumentation(monkeypatch):
     assert spans[0].name == "GET unmatched"
     assert "private-canary" not in spans[0].to_json()
     provider.shutdown()
+
+
+def test_slow_exporter_does_not_block_requests_and_recovers(monkeypatch):
+    class PausedExporter(SpanExporter):
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+            self.spans = []
+
+        def export(self, spans):
+            self.started.set()
+            if not self.release.wait(timeout=10):
+                return SpanExportResult.FAILURE
+            self.spans.extend(spans)
+            return SpanExportResult.SUCCESS
+
+        def shutdown(self):
+            pass
+
+    exporter = PausedExporter()
+    monkeypatch.setenv("TRACING_ENABLED", "true")
+    monkeypatch.setenv("TRACING_SAMPLE_RATE", "1")
+    monkeypatch.setenv("METRICS_PORT", "0")
+    monkeypatch.setattr(observability, "OTLPSpanExporter", lambda **_: exporter)
+    monkeypatch.setattr(trace, "set_tracer_provider", lambda _: None)
+    provider, server = observability.start_observability()
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    client = TestClient(_app())
+    try:
+        assert client.post("/predict").status_code == 200
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            flush = pool.submit(provider.force_flush, 10000)
+            assert exporter.started.wait(timeout=3)
+            request = pool.submit(client.post, "/predict")
+            try:
+                assert request.result(timeout=2).status_code == 200
+            finally:
+                exporter.release.set()
+            assert flush.result(timeout=5)
+        assert provider.force_flush(timeout_millis=5000)
+        assert len(exporter.spans) >= 4
+    finally:
+        exporter.release.set()
+        observability.stop_observability(provider, server)
