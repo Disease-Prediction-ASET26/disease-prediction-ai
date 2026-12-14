@@ -520,6 +520,8 @@ parsing, extraction, negation, linking, classification, and enrichment
 durations. Metrics do not depend on tracing. Health and readiness probes are
 excluded. The service records fixed route and stage names, not request bodies,
 query values, symptoms, or exception messages.
+FastAPI's native telemetry is disabled to avoid duplicate spans and raw URL
+fields; the service's own middleware emits the bounded telemetry instead.
 
 Set `METRICS_PORT` to a nonzero port to start a separate Prometheus listener.
 It binds to all pod interfaces, so restrict it to monitoring with a network

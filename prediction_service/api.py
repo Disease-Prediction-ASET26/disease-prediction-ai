@@ -65,6 +65,15 @@ app = FastAPI(
     description="Predict likely diseases from a free-text symptom description.",
     version="1.0.0",
     lifespan=lifespan,
+    # The service creates its own content-free spans and metrics. FastAPI's
+    # native telemetry otherwise adds spans containing raw paths and queries.
+    telemetry={
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+        "auto_configure": False,
+    },
 )
 app.add_middleware(ObservabilityMiddleware)
 

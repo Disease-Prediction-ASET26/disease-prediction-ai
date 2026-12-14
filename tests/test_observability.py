@@ -122,3 +122,23 @@ def test_non_recording_remote_parent_does_not_create_an_exemplar():
     )
     with trace.use_span(trace.NonRecordingSpan(context)):
         assert observability._exemplar() is None
+
+
+def test_real_app_does_not_enable_framework_instrumentation(monkeypatch):
+    from prediction_service.api import app
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    assert client.get("/health?private=private-canary").status_code == 200
+    assert not exporter.get_finished_spans()
+    assert client.get("/private-canary?private=private-canary").status_code == 404
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].name == "GET unmatched"
+    assert "private-canary" not in spans[0].to_json()
+    provider.shutdown()
