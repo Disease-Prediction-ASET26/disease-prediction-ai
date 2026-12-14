@@ -20,6 +20,7 @@ description/precaution CSVs with ``DISEASE_DESCRIPTION_PATH`` and
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -38,16 +39,34 @@ from .knowledge import (
     DiseaseKnowledgeBase,
 )
 from .models import DiseasePrediction
+from .observability import (
+    ObservabilityMiddleware,
+    stage,
+    start_observability,
+    stop_observability,
+)
 from .persistence import DEFAULT_MODEL_PATH, load_strategy
 from .pipeline import PredictionPipeline
 from .red_flags import RedFlagEngine, Urgency
 from .specialty import SpecialtyMapper
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    provider, metrics_server = start_observability()
+    try:
+        yield
+    finally:
+        stop_observability(provider, metrics_server)
+
+
 app = FastAPI(
     title="Disease Prediction AI",
     description="Predict likely diseases from a free-text symptom description.",
     version="1.0.0",
+    lifespan=lifespan,
 )
+app.add_middleware(ObservabilityMiddleware)
 
 
 class PredictRequest(BaseModel):
@@ -384,22 +403,23 @@ def predict(
             detail="No known symptoms could be extracted from the input text.",
         )
 
-    question = _first_follow_up(follow_up, parse_result.active_symptoms())
+    with stage("enrichment"):
+        question = _first_follow_up(follow_up, parse_result.active_symptoms())
 
-    if request.top_k is not None:
-        predictions = predictions[: request.top_k]
+        if request.top_k is not None:
+            predictions = predictions[: request.top_k]
 
-    red_flags = _red_flag_items(engine, parse_result.active_symptoms())
+        red_flags = _red_flag_items(engine, parse_result.active_symptoms())
 
-    return PredictResponse(
-        predictions=_to_prediction_items(predictions, knowledge, specialty),
-        active_symptoms=parse_result.active_symptoms(),
-        disclaimer="This is not a medical diagnosis.",
-        needs_follow_up=question is not None,
-        follow_up=question,
-        red_flags=red_flags,
-        highest_urgency=red_flags[0].urgency if red_flags else None,
-    )
+        return PredictResponse(
+            predictions=_to_prediction_items(predictions, knowledge, specialty),
+            active_symptoms=parse_result.active_symptoms(),
+            disclaimer="This is not a medical diagnosis.",
+            needs_follow_up=question is not None,
+            follow_up=question,
+            red_flags=red_flags,
+            highest_urgency=red_flags[0].urgency if red_flags else None,
+        )
 
 
 @app.post("/predict/followup", response_model=PredictResponse)

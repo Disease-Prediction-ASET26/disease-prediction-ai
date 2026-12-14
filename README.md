@@ -513,6 +513,27 @@ with:
 
 ---
 
+## Request and stage telemetry
+
+The service records request counts and duration histograms, plus separate
+parsing, extraction, negation, linking, classification, and enrichment
+durations. Metrics do not depend on tracing. Health and readiness probes are
+excluded. The service records fixed route and stage names, not request bodies,
+query values, symptoms, or exception messages.
+
+Set `METRICS_PORT` to a nonzero port to start a separate Prometheus listener.
+It binds to all pod interfaces, so restrict it to monitoring with a network
+policy. The default `0` disables the listener. The current deployment uses one
+worker per pod; the metrics listener does not aggregate multiple workers.
+
+Set `TRACING_ENABLED=true` to send sampled OpenTelemetry traces by HTTP. Set
+`TRACING_ENDPOINT` to the private collector's complete `/v1/traces` URL and
+`TRACING_SAMPLE_RATE` to a value from `0` to `1` (default `0.1`). A sampled
+parent is followed. The exporter uses a bounded queue and short timeouts;
+delivery can be lost when the collector is unavailable. Sampled request logs
+include trace and span IDs. Do not send untrusted traffic directly to the
+private service or put sensitive information into new spans or log messages.
+
 ## Vocabulary
 
 `prediction_service/vocabulary.py` holds `CANONICAL_SYMPTOMS` — the dataset's

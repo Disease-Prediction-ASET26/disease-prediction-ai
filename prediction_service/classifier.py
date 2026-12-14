@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from .explanation import ExplanationGenerator
 from .features import encode_entries
 from .models import DiseasePrediction, SymptomEntryDTO
+from .observability import stage
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -208,4 +209,5 @@ class DiseaseClassifier:
         self._strategy = strategy
 
     def predict(self, entries: list[SymptomEntryDTO]) -> list[DiseasePrediction]:
-        return self._strategy.classify(entries)
+        with stage("classification"):
+            return self._strategy.classify(entries)
