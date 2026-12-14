@@ -34,7 +34,10 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 WORKDIR /app
-RUN apt-get update \
+# Bump this when Debian security updates require a fresh cached layer.
+ARG DEBIAN_SECURITY_REFRESH=2026-12-14
+RUN test -n "$DEBIAN_SECURITY_REFRESH" \
+    && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && python -m pip uninstall -y pip setuptools \
