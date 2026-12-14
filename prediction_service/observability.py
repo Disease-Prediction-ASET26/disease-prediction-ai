@@ -12,6 +12,8 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from types import TracebackType
 
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -49,6 +51,87 @@ _STAGE_DURATION = Histogram(
     buckets=_BUCKETS,
 )
 _LOGGER = logging.getLogger("uvicorn.error")
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_SAFE_EXCEPTION_TYPES = frozenset(
+    {
+        "ArithmeticError",
+        "AssertionError",
+        "AttributeError",
+        "ConnectionError",
+        "Exception",
+        "ExceptionGroup",
+        "FileNotFoundError",
+        "ImportError",
+        "KeyError",
+        "LookupError",
+        "ModuleNotFoundError",
+        "NotImplementedError",
+        "OSError",
+        "PermissionError",
+        "RuntimeError",
+        "TimeoutError",
+        "TypeError",
+        "ValueError",
+    }
+)
+
+
+def _safe_error_location(tb: TracebackType | None) -> str:
+    location = "external"
+    while tb is not None:
+        try:
+            source = Path(tb.tb_frame.f_code.co_filename).resolve()
+            relative = source.relative_to(_PACKAGE_DIR)
+            if (
+                source.is_file()
+                and relative.suffix == ".py"
+                and source != Path(__file__).resolve()
+            ):
+                location = f"{relative.as_posix()}:{tb.tb_lineno}"
+        except (OSError, RuntimeError, ValueError):
+            pass
+        tb = tb.tb_next
+    return location
+
+
+def _safe_error_details(error_type, tb: TracebackType | None) -> tuple[str, str]:
+    name = error_type.__name__ if error_type is not None else "UnexpectedError"
+    if name not in _SAFE_EXCEPTION_TYPES:
+        name = "UnexpectedError"
+    return name, _safe_error_location(tb)
+
+
+class _SafeServerErrorFilter(logging.Filter):
+    """Keep Uvicorn error type/location without exception text or traceback."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info:
+            error_type, _, tb = record.exc_info
+            record.msg = "ASGI operation failed type=%s location=%s"
+            record.args = _safe_error_details(error_type, tb)
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return True
+
+
+class _DropRawServerLogs(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return False
+
+
+def _protect_server_logs() -> None:
+    if not any(isinstance(item, _SafeServerErrorFilter) for item in _LOGGER.filters):
+        _LOGGER.addFilter(_SafeServerErrorFilter())
+    # Uvicorn can emit raw request paths and queries in access logs and in its
+    # TRACE-level ASGI logger. Protect both even with manual server options.
+    for name in ("uvicorn.access", "uvicorn.asgi"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(item, _DropRawServerLogs) for item in logger.filters):
+            logger.addFilter(_DropRawServerLogs())
+
+
+_protect_server_logs()
 
 
 def _exemplar() -> dict[str, str] | None:
@@ -86,6 +169,18 @@ class ObservabilityMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+
+            async def safe_lifespan_send(message):
+                if message["type"] in {
+                    "lifespan.startup.failed",
+                    "lifespan.shutdown.failed",
+                }:
+                    message = dict(message, message="ASGI lifecycle failed")
+                await send(message)
+
+            await self.app(scope, receive, safe_lifespan_send)
+            return
         if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
             await self.app(scope, receive, send)
             return
@@ -122,11 +217,18 @@ class ObservabilityMiddleware:
         ) as span:
             span.set_attribute("http.request.method", method)
             span.set_attribute("http.route", route)
+            failed = False
+            diagnostics = ""
             try:
                 await self.app(scope, receive, send_with_status)
+            except Exception as error:
+                failed = True
+                name, location = _safe_error_details(type(error), error.__traceback__)
+                diagnostics = f" error_type={name} error_location={location}"
+                raise
             finally:
                 span.set_attribute("http.response.status_code", status)
-                if status >= 500:
+                if status >= 500 or failed:
                     span.set_status(Status(StatusCode.ERROR))
                 _REQUESTS.labels(
                     method=method, route=route, status=f"{status // 100}xx"
@@ -141,12 +243,23 @@ class ObservabilityMiddleware:
                     and context.trace_flags.sampled
                 ):
                     _LOGGER.info(
-                        "request completed method=%s route=%s status=%s trace_id=%032x span_id=%016x",
+                        "request completed method=%s route=%s status=%s error=%s%s trace_id=%032x span_id=%016x",
                         method,
                         route,
                         status,
+                        str(failed).lower(),
+                        diagnostics,
                         context.trace_id,
                         context.span_id,
+                    )
+                else:
+                    _LOGGER.info(
+                        "request completed method=%s route=%s status=%s error=%s%s",
+                        method,
+                        route,
+                        status,
+                        str(failed).lower(),
+                        diagnostics,
                     )
 
 
