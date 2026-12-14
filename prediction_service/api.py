@@ -10,7 +10,7 @@ description and recommended precautions::
 Run it (from the project root, after training a model)::
 
     python -m prediction_service.train --data data/dataset.csv --out models
-    uvicorn prediction_service.api:app --reload
+    uvicorn prediction_service.api:app --reload --no-access-log --ws none
 
 The model path can be overridden with the ``DISEASE_MODEL_PATH`` env var; the
 description/precaution CSVs with ``DISEASE_DESCRIPTION_PATH`` and

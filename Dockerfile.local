@@ -43,4 +43,4 @@ COPY --from=dependencies /opt/venv /opt/venv
 COPY --chown=app:app . .
 USER app
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn prediction_service.api:app --host 0.0.0.0 --port 8000 --reload --log-level \"${LOG_LEVEL}\" --access-log"]
+CMD ["sh", "-c", "exec uvicorn prediction_service.api:app --host 0.0.0.0 --port 8000 --reload --log-level \"${LOG_LEVEL}\" --no-access-log --ws none"]

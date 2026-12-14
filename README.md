@@ -365,7 +365,7 @@ build. It does not train the models.
 pipeline. Train a model first (above), then run:
 
 ```powershell
-uvicorn prediction_service.api:app --reload
+uvicorn prediction_service.api:app --reload --no-access-log --ws none
 ```
 
 Override the model path with the `DISEASE_MODEL_PATH` env var (defaults to
@@ -518,8 +518,8 @@ with:
 The service records request counts and duration histograms, plus separate
 parsing, extraction, negation, linking, classification, and enrichment
 durations. Metrics do not depend on tracing. Health and readiness probes are
-excluded. The service records fixed route and stage names, not request bodies,
-query values, symptoms, or exception messages.
+excluded. Metrics and traces contain fixed route and stage names, not request
+bodies, query values, symptoms, or exception messages.
 FastAPI's native telemetry is disabled to avoid duplicate spans and raw URL
 fields; the service's own middleware emits the bounded telemetry instead.
 
@@ -532,9 +532,21 @@ Set `TRACING_ENABLED=true` to send sampled OpenTelemetry traces by HTTP. Set
 `TRACING_ENDPOINT` to the private collector's complete `/v1/traces` URL and
 `TRACING_SAMPLE_RATE` to a value from `0` to `1` (default `0.1`). A sampled
 parent is followed. The exporter uses a bounded queue and short timeouts;
-delivery can be lost when the collector is unavailable. Sampled request logs
-include trace and span IDs. Do not send untrusted traffic directly to the
-private service or put sensitive information into new spans or log messages.
+delivery can be lost when the collector is unavailable. The service disables
+Uvicorn access and ASGI trace logs and logs the fixed method, route, and response
+status for each non-probe request. Sampled requests also include trace and span
+IDs. WebSocket support is disabled in the documented and container commands;
+the API does not provide WebSocket routes.
+For unexpected server exceptions, the request log includes an allowlisted
+exception type and an application source location when available. Uvicorn also
+logs these details for server and probe failures. The logs omit exception messages,
+chained causes, and tracebacks. Startup and shutdown failures are logged without
+exception details. This protection starts when the observability module loads;
+it does not sanitize messages from other application or third-party loggers.
+A request still returns 500 when the response has not started. If a streamed
+response has already started, the connection closes and the request log marks
+the error. Do not send untrusted traffic directly to
+the private service or put sensitive information in new log messages.
 
 ## Vocabulary
 
