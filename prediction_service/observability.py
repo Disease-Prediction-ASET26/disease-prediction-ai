@@ -1,0 +1,198 @@
+"""Bounded, content-free request and prediction-stage telemetry.
+
+The model service handles health information. Only the fixed route and stage
+names below, HTTP method and status are recorded. Request bodies, query strings,
+exception messages and baggage are never passed to the telemetry SDK.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from prometheus_client import Counter, Histogram, start_http_server
+
+_ROUTES = {
+    "/predict": "/predict",
+    "/predict/followup": "/predict/followup",
+    "/map-symptoms": "/map-symptoms",
+    "/red-flags/check": "/red-flags/check",
+}
+_STAGES = frozenset(
+    {"parsing", "extraction", "negation", "linking", "classification", "enrichment"}
+)
+_BUCKETS = (0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 90)
+_REQUESTS = Counter(
+    "prediction_http_requests", "Model HTTP requests", ("method", "route", "status")
+)
+_REQUEST_DURATION = Histogram(
+    "prediction_http_request_duration_seconds",
+    "Model HTTP request duration",
+    ("method", "route"),
+    buckets=_BUCKETS,
+)
+_STAGE_DURATION = Histogram(
+    "prediction_stage_duration_seconds",
+    "Prediction stage duration",
+    ("stage",),
+    buckets=_BUCKETS,
+)
+_LOGGER = logging.getLogger("uvicorn.error")
+
+
+def _exemplar() -> dict[str, str] | None:
+    span = trace.get_current_span()
+    context = span.get_span_context()
+    if span.is_recording() and context.is_valid and context.trace_flags.sampled:
+        return {"trace_id": f"{context.trace_id:032x}"}
+    return None
+
+
+@contextmanager
+def stage(name: str) -> Iterator[None]:
+    """Measure a named stage even when tracing is disabled or not sampled."""
+    if name not in _STAGES:
+        raise ValueError("Unknown prediction stage")
+    started = time.perf_counter()
+    with trace.get_tracer(__name__).start_as_current_span(
+        name, record_exception=False, set_status_on_exception=False
+    ) as span:
+        try:
+            yield
+        except Exception:
+            span.set_status(Status(StatusCode.ERROR))
+            raise
+        finally:
+            _STAGE_DURATION.labels(stage=name).observe(
+                time.perf_counter() - started, exemplar=_exemplar()
+            )
+
+
+class ObservabilityMiddleware:
+    """Create a single server span without recording untrusted request data."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
+            await self.app(scope, receive, send)
+            return
+
+        path = scope["path"]
+        route = _ROUTES.get(
+            path, "/diseases/{name}" if path.startswith("/diseases/") else "unmatched"
+        )
+        method = scope["method"] if scope["method"] in {"GET", "POST"} else "OTHER"
+        traceparent = next(
+            (
+                value.decode("latin1")
+                for key, value in scope["headers"]
+                if key.lower() == b"traceparent"
+            ),
+            "",
+        )
+        parent = TraceContextTextMapPropagator().extract({"traceparent": traceparent})
+        started = time.perf_counter()
+        status = 500
+
+        async def send_with_status(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        with trace.get_tracer(__name__).start_as_current_span(
+            f"{method} {route}",
+            context=parent,
+            kind=SpanKind.SERVER,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            span.set_attribute("http.request.method", method)
+            span.set_attribute("http.route", route)
+            try:
+                await self.app(scope, receive, send_with_status)
+            finally:
+                span.set_attribute("http.response.status_code", status)
+                if status >= 500:
+                    span.set_status(Status(StatusCode.ERROR))
+                _REQUESTS.labels(
+                    method=method, route=route, status=f"{status // 100}xx"
+                ).inc()
+                _REQUEST_DURATION.labels(method=method, route=route).observe(
+                    time.perf_counter() - started, exemplar=_exemplar()
+                )
+                context = span.get_span_context()
+                if (
+                    span.is_recording()
+                    and context.is_valid
+                    and context.trace_flags.sampled
+                ):
+                    _LOGGER.info(
+                        "request completed method=%s route=%s status=%s trace_id=%032x span_id=%016x",
+                        method,
+                        route,
+                        status,
+                        context.trace_id,
+                        context.span_id,
+                    )
+
+
+def start_observability():
+    """Start optional private listeners and a bounded asynchronous exporter."""
+    provider = None
+    if os.getenv("TRACING_ENABLED", "false").lower() == "true":
+        rate = float(os.getenv("TRACING_SAMPLE_RATE", "0.1"))
+        if not 0 <= rate <= 1:
+            raise ValueError("TRACING_SAMPLE_RATE must be between 0 and 1")
+        provider = TracerProvider(
+            sampler=ParentBased(TraceIdRatioBased(rate)),
+            resource=Resource.create(
+                {
+                    "service.name": "disease-prediction-ai",
+                    "deployment.environment.name": os.getenv(
+                        "DEPLOYMENT_ENVIRONMENT", "local"
+                    ),
+                }
+            ),
+        )
+        exporter = OTLPSpanExporter(
+            endpoint=os.getenv("TRACING_ENDPOINT", "http://localhost:4318/v1/traces"),
+            timeout=3,
+        )
+        provider.add_span_processor(
+            BatchSpanProcessor(
+                exporter,
+                max_queue_size=512,
+                max_export_batch_size=128,
+                schedule_delay_millis=5000,
+                export_timeout_millis=3000,
+            )
+        )
+        trace.set_tracer_provider(provider)
+
+    metrics_port = int(os.getenv("METRICS_PORT", "0"))
+    server = (
+        start_http_server(metrics_port, addr="0.0.0.0")[0] if metrics_port else None
+    )
+    return provider, server
+
+
+def stop_observability(provider, server):
+    if server is not None:
+        server.shutdown()
+        server.server_close()
+    if provider is not None:
+        provider.shutdown()

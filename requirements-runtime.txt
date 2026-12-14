@@ -10,3 +10,7 @@ scispacy==0.5.5
 negspacy==1.0.4
 sentence-transformers==6.3.0
 rapidfuzz==3.10.1
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+prometheus-client==0.26.0
