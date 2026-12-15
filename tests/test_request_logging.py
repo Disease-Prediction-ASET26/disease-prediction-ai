@@ -266,7 +266,12 @@ def background(tasks: BackgroundTasks):
     assert "request completed method=POST route=/predict status=200" in output
     assert "request completed method=GET route=unmatched status=404" in output
     assert (
-        "request completed method=GET route=unmatched status=503 error=false" in output
+        "request completed method=GET route=unmatched status=503 error=true" in output
+    )
+    assert any(
+        line.startswith("ERROR:")
+        and "request completed method=GET route=unmatched status=503 error=true" in line
+        for line in output.splitlines()
     )
     assert (
         "request completed method=GET route=unmatched status=500 error=true" in output
