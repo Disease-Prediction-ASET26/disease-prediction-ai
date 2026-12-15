@@ -53,6 +53,8 @@ _STAGE_DURATION = Histogram(
 _STAGE_FAILURES = Counter(
     "prediction_stage_failures", "Prediction stage failures", ("stage",)
 )
+for _stage in _STAGES:
+    _STAGE_FAILURES.labels(stage=_stage)
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _SAFE_EXCEPTION_TYPES = frozenset(
