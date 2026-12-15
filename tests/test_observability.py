@@ -119,6 +119,30 @@ def test_metrics_do_not_depend_on_tracing_and_probes_are_excluded(monkeypatch, c
     )
 
 
+def test_stage_failure_counter_increments_without_tracing_and_has_only_stage_label(
+    monkeypatch,
+):
+    provider = trace.NoOpTracerProvider()
+    monkeypatch.setattr(observability.trace, "get_tracer", provider.get_tracer)
+    failures = observability._STAGE_FAILURES.labels(stage="classification")
+    before = failures._value.get()
+    client = TestClient(_app(), raise_server_exceptions=False)
+
+    response = client.get("/error?private=canary")
+
+    assert response.status_code == 500
+    assert failures._value.get() == before + 1
+    samples = [
+        sample
+        for metric in observability._STAGE_FAILURES.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_stage_failures_total"
+        and sample.labels == {"stage": "classification"}
+    ]
+    assert len(samples) == 1
+    assert samples[0].value == before + 1
+
+
 def test_non_recording_remote_parent_does_not_create_an_exemplar():
     context = trace.SpanContext(
         trace_id=int("11" * 16, 16),

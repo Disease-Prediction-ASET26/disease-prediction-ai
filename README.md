@@ -517,9 +517,10 @@ with:
 
 The service records request counts and duration histograms, plus separate
 parsing, extraction, negation, linking, classification, and enrichment
-durations. Metrics do not depend on tracing. Health and readiness probes are
-excluded. Metrics and traces contain fixed route and stage names, not request
-bodies, query values, symptoms, or exception messages.
+durations and a stage failure counter. Failure counts and other metrics do not
+depend on tracing. Health and readiness probes are excluded. Metrics and traces
+contain fixed route and stage names, not request bodies, query values, symptoms,
+or exception messages.
 FastAPI's native telemetry is disabled to avoid duplicate spans and raw URL
 fields; the service's own middleware emits the bounded telemetry instead.
 
