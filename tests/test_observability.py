@@ -4,7 +4,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -36,6 +36,10 @@ def _app():
         with observability.stage("classification"):
             raise RuntimeError("private-canary-exception")
 
+    @app.get("/invalid-status")
+    def invalid_status():
+        return Response(status_code=600)
+
     return app
 
 
@@ -61,15 +65,64 @@ def test_parent_and_stages_exclude_sensitive_data(monkeypatch, caplog):
     assert server.context.trace_id == int("11" * 16, 16)
     assert server.parent.span_id == int("22" * 8, 16)
     assert child.parent.span_id == server.context.span_id
+    assert all("exception.type" not in span.attributes for span in spans)
     assert all("canary" not in str(span.to_json()) for span in spans)
     assert "canary" not in caplog.text
     assert "trace_id=11111111111111111111111111111111" in caplog.text
 
     exporter.clear()
     assert client.get("/error?private=canary", headers=headers).status_code == 500
-    assert all("canary" not in span.to_json() for span in exporter.get_finished_spans())
+    error_spans = exporter.get_finished_spans()
+    assert {span.name for span in error_spans} == {
+        "GET unmatched",
+        "classification",
+    }
+    assert all(
+        span.attributes["exception.type"] == "RuntimeError" for span in error_spans
+    )
+    assert all("canary" not in span.to_json() for span in error_spans)
     assert "private-canary-exception" not in caplog.text
     provider.shutdown()
+
+
+def test_exception_type_allowlist_collapses_custom_types():
+    class PatientNameCanary(Exception):
+        pass
+
+    assert observability._safe_exception_type(PatientNameCanary) == "UnexpectedError"
+
+
+def test_invalid_internal_status_is_normalized_to_five_xx():
+    for status, expected in (
+        (100, "1xx"),
+        (199, "1xx"),
+        (200, "2xx"),
+        (301, "3xx"),
+        (404, "4xx"),
+        (500, "5xx"),
+        (599, "5xx"),
+    ):
+        assert observability._status_class(status) == expected
+
+    for invalid_status in (None, True, 0, 99, 600, -1):
+        assert observability._safe_http_status(invalid_status) == 500
+        assert observability._status_class(invalid_status) == "5xx"
+
+    client = TestClient(_app(), raise_server_exceptions=False)
+    five_xx = observability._REQUESTS.labels(
+        method="GET", route="unmatched", status="5xx"
+    )
+    before = five_xx._value.get()
+    response = client.get("/invalid-status")
+
+    assert response.status_code == 600
+    assert five_xx._value.get() == before + 1
+    assert not any(
+        sample.labels.get("status") == "6xx"
+        for metric in observability._REQUESTS.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_http_requests_total"
+    )
 
 
 def test_metrics_do_not_depend_on_tracing_and_probes_are_excluded(monkeypatch, caplog):
@@ -119,6 +172,30 @@ def test_metrics_do_not_depend_on_tracing_and_probes_are_excluded(monkeypatch, c
     )
 
 
+def test_request_logs_distinguish_server_errors_from_expected_client_errors(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    client = TestClient(_app(), raise_server_exceptions=False)
+
+    assert client.get("/missing").status_code == 404
+    assert client.get("/error").status_code == 500
+
+    request_records = [
+        record
+        for record in caplog.records
+        if "request completed" in record.getMessage()
+    ]
+    client_error = next(
+        record for record in request_records if "status=404" in record.getMessage()
+    )
+    server_error = next(
+        record for record in request_records if "status=500" in record.getMessage()
+    )
+    assert client_error.levelno == logging.INFO
+    assert server_error.levelno == logging.ERROR
+    assert "error=true" in server_error.getMessage()
+    assert "private-canary-exception" not in caplog.text
+
+
 def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():
     samples = {
         sample.labels["stage"]: sample.value
@@ -129,6 +206,49 @@ def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():
 
     assert set(samples) == observability._STAGES
     assert samples["enrichment"] == 0
+
+
+def test_request_and_duration_metrics_expose_bounded_idle_series():
+    request_samples = {
+        (
+            sample.labels["method"],
+            sample.labels["route"],
+            sample.labels["status"],
+        ): sample.value
+        for metric in observability._REQUESTS.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_http_requests_total"
+    }
+    expected_requests = {
+        (method, route, status)
+        for method in observability._METHODS
+        for route in observability._METRIC_ROUTES
+        for status in observability._STATUS_CLASSES
+    }
+    assert expected_requests <= request_samples.keys()
+    assert request_samples[("OTHER", "/predict/followup", "1xx")] == 0
+
+    request_duration_counts = {
+        (sample.labels["method"], sample.labels["route"]): sample.value
+        for metric in observability._REQUEST_DURATION.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_http_request_duration_seconds_count"
+    }
+    expected_request_durations = {
+        (method, route)
+        for method in observability._METHODS
+        for route in observability._METRIC_ROUTES
+    }
+    assert expected_request_durations <= request_duration_counts.keys()
+    assert request_duration_counts[("OTHER", "/predict/followup")] == 0
+
+    stage_duration_counts = {
+        sample.labels["stage"]: sample.value
+        for metric in observability._STAGE_DURATION.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_stage_duration_seconds_count"
+    }
+    assert set(stage_duration_counts) == observability._STAGES
 
 
 def test_stage_failure_counter_increments_without_tracing_and_has_only_stage_label(
