@@ -119,6 +119,18 @@ def test_metrics_do_not_depend_on_tracing_and_probes_are_excluded(monkeypatch, c
     )
 
 
+def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():
+    samples = {
+        sample.labels["stage"]: sample.value
+        for metric in observability._STAGE_FAILURES.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_stage_failures_total"
+    }
+
+    assert set(samples) == observability._STAGES
+    assert samples["enrichment"] == 0
+
+
 def test_stage_failure_counter_increments_without_tracing_and_has_only_stage_label(
     monkeypatch,
 ):
