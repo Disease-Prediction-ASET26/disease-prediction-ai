@@ -14,4 +14,4 @@
 # ---------------------------------------------------------------------------
 pytest==9.2.0
 pytest-cov==7.1.0
-httpx==0.28.1  # required by fastapi.testclient (TestClient) in tests
+httpx==0.29.0  # required by fastapi.testclient (TestClient) in tests
