@@ -266,6 +266,10 @@ class ObservabilityMiddleware:
                 is_error = status >= 500 or failed
                 if is_error:
                     span.set_status(Status(StatusCode.ERROR))
+                    if not diagnostics:
+                        # The middleware cannot distinguish an HTTPException from a
+                        # handler that returns a 5xx response directly.
+                        diagnostics = " error_type=handled_server_error"
                 _REQUESTS.labels(
                     method=method, route=route, status=_status_class(status)
                 ).inc()

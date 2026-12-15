@@ -549,6 +549,9 @@ in the documented and container commands;
 the API does not provide WebSocket routes.
 Error spans include an allowlisted exception type when an exception is
 available; successful spans do not include it.
+Handled 5xx responses include the fixed `handled_server_error` category in the
+request log, without recording a response detail or exception message. A
+missing-model response also avoids returning the server's model path.
 For unexpected server exceptions, the request log includes an allowlisted
 exception type and an application source location when available. Uvicorn also
 logs these details for server and probe failures. The logs omit exception messages,

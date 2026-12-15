@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import pytest
@@ -92,6 +93,26 @@ def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_missing_model_response_does_not_expose_server_path(
+    client, monkeypatch, caplog
+):
+    from prediction_service import api
+
+    def missing_model():
+        raise FileNotFoundError("/srv/private-models/private-model.joblib")
+
+    monkeypatch.setattr(api, "_build_pipeline", missing_model)
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+
+    response = client.post("/predict", json={"text": "private symptom canary"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Prediction model is not configured."
+    assert "/srv/private-models" not in response.text
+    assert "private symptom canary" not in caplog.text
+    assert "error_type=handled_server_error" in caplog.text
 
 
 def test_predict_returns_ranked_diseases(client):

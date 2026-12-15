@@ -4,7 +4,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -36,9 +36,17 @@ def _app():
         with observability.stage("classification"):
             raise RuntimeError("private-canary-exception")
 
+    @app.get("/handled-error")
+    def handled_error():
+        raise HTTPException(status_code=503, detail="private-canary-detail")
+
     @app.get("/invalid-status")
     def invalid_status():
         return Response(status_code=600)
+
+    @app.get("/returned-server-error")
+    def returned_server_error():
+        return Response(status_code=503)
 
     return app
 
@@ -194,6 +202,26 @@ def test_request_logs_distinguish_server_errors_from_expected_client_errors(capl
     assert server_error.levelno == logging.ERROR
     assert "error=true" in server_error.getMessage()
     assert "private-canary-exception" not in caplog.text
+
+
+def test_handled_server_errors_keep_a_neutral_safe_category(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    client = TestClient(_app(), raise_server_exceptions=False)
+
+    assert client.get("/handled-error").status_code == 503
+
+    request_record = next(
+        record for record in caplog.records if "status=503" in record.getMessage()
+    )
+    assert request_record.levelno == logging.ERROR
+    assert "error_type=handled_server_error" in request_record.getMessage()
+    assert "private-canary-detail" not in caplog.text
+
+    assert client.get("/returned-server-error").status_code == 503
+    returned_response_record = [
+        record for record in caplog.records if "status=503" in record.getMessage()
+    ][-1]
+    assert "error_type=handled_server_error" in returned_response_record.getMessage()
 
 
 def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():

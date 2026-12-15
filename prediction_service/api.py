@@ -293,7 +293,11 @@ def get_pipeline() -> PredictionPipeline:
     try:
         return _build_pipeline()
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        # Model paths are deployment details; the request log retains the route,
+        # status, and safe HTTP exception category for diagnosis.
+        raise HTTPException(
+            status_code=503, detail="Prediction model is not configured."
+        ) from exc
 
 
 def get_knowledge() -> DiseaseKnowledgeBase:
