@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 from .models import Severity, SymptomEntryDTO
+from .observability import stage
 from .severity import weight_for
 from .vocabulary import CANONICAL_SYMPTOMS, normalise_symptom
 
@@ -381,13 +382,16 @@ class SymptomParser:
             self._warmed_up = True
 
     def parse(self, text: str) -> ParseResult:
-        entities = self.extractor.extract(text)
+        with stage("extraction"):
+            entities = self.extractor.extract(text)
 
-        entities = self.negation_detector.annotate(text, entities)
+        with stage("negation"):
+            entities = self.negation_detector.annotate(text, entities)
         affirmed = [e for e in entities if not e.is_negated]
         negated = [e for e in entities if e.is_negated]
 
-        linked = self.linker.link(affirmed)
+        with stage("linking"):
+            linked = self.linker.link(affirmed)
 
         weight_by_symptom = {
             link.canonical_symptom: link.severity_weight for link in linked

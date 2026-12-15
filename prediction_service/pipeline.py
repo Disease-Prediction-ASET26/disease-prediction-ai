@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from .classifier import ClassifierStrategy, DiseaseClassifier
 from .models import PredictionResult
+from .observability import stage
 from .parser import ParseResult, SymptomParser
 
 if TYPE_CHECKING:
@@ -43,7 +44,8 @@ class PredictionPipeline:
 
     def parse(self, text: str) -> ParseResult:
         """Run only the NLP stage (useful for inspection/debugging)."""
-        return self._parser.parse(text)
+        with stage("parsing"):
+            return self._parser.parse(text)
 
     @property
     def classifier(self) -> DiseaseClassifier:
@@ -75,7 +77,7 @@ class PredictionPipeline:
         Useful when the caller also wants the extracted symptoms (e.g. an API
         that echoes them back alongside the predictions).
         """
-        parse_result = self._parser.parse(text)
+        parse_result = self.parse(text)
         entries = parse_result.to_symptom_entries()
         predictions = self._classifier.predict(entries)
         return parse_result, predictions

@@ -34,7 +34,10 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 WORKDIR /app
-RUN apt-get update \
+# Bump this when Debian security updates require a fresh cached layer.
+ARG DEBIAN_SECURITY_REFRESH=2026-12-14
+RUN test -n "$DEBIAN_SECURITY_REFRESH" \
+    && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && python -m pip uninstall -y pip setuptools \
@@ -49,4 +52,4 @@ COPY --chown=app:app associations.json ./associations.json
 COPY --chown=app:app disease_knowledge.json ./disease_knowledge.json
 USER 10001:10001
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn prediction_service.api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level \"${LOG_LEVEL}\" --access-log"]
+CMD ["sh", "-c", "exec uvicorn prediction_service.api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level \"${LOG_LEVEL}\" --no-access-log --ws none"]
