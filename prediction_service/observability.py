@@ -50,6 +50,9 @@ _STAGE_DURATION = Histogram(
     ("stage",),
     buckets=_BUCKETS,
 )
+_STAGE_FAILURES = Counter(
+    "prediction_stage_failures", "Prediction stage failures", ("stage",)
+)
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _SAFE_EXCEPTION_TYPES = frozenset(
@@ -154,6 +157,7 @@ def stage(name: str) -> Iterator[None]:
         try:
             yield
         except Exception:
+            _STAGE_FAILURES.labels(stage=name).inc()
             span.set_status(Status(StatusCode.ERROR))
             raise
         finally:
