@@ -5,7 +5,11 @@ from dataclasses import dataclass, field
 
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from prediction_service import observability
 from prediction_service.api import (
     app,
     get_associations,
@@ -101,10 +105,14 @@ def test_missing_model_response_does_not_expose_server_path(
     from prediction_service import api
 
     def missing_model():
-        raise FileNotFoundError("/srv/private-models/private-model.joblib")
+        raise FileNotFoundError("/srv/private-models/private-model.joblib canary")
 
     monkeypatch.setattr(api, "_build_pipeline", missing_model)
     caplog.set_level(logging.INFO, logger="uvicorn.error")
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(observability.trace, "get_tracer", provider.get_tracer)
 
     response = client.post("/predict", json={"text": "private symptom canary"})
 
@@ -112,7 +120,54 @@ def test_missing_model_response_does_not_expose_server_path(
     assert response.json()["detail"] == "Prediction model is not configured."
     assert "/srv/private-models" not in response.text
     assert "private symptom canary" not in caplog.text
-    assert "error_category=handled_server_error" in caplog.text
+    assert "private-model.joblib canary" not in caplog.text
+    record = next(
+        record for record in caplog.records if "route=/predict" in record.getMessage()
+    )
+    assert record.levelno == logging.ERROR
+    assert "status=503" in record.getMessage()
+    assert "error_category=model_not_configured" in record.getMessage()
+    assert "error_type=FileNotFoundError" in record.getMessage()
+    assert "error_location=api.py:" in record.getMessage()
+
+    span = next(
+        span for span in exporter.get_finished_spans() if span.name == "POST /predict"
+    )
+    assert span.attributes["error.type"] == "503"
+    assert span.attributes["error.category"] == "model_not_configured"
+    assert span.attributes["exception.type"] == "FileNotFoundError"
+    assert span.attributes["exception.location"].startswith("api.py:")
+    assert "private-model.joblib" not in span.to_json()
+    provider.shutdown()
+
+
+def test_missing_model_readiness_dependency_logs_bounded_details(
+    client, monkeypatch, caplog
+):
+    from prediction_service import api
+
+    def missing_model():
+        raise FileNotFoundError("/srv/private-models/private-model.joblib canary")
+
+    monkeypatch.setattr(api, "_build_pipeline", missing_model)
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert "/srv/private-models" not in response.text
+    assert "private-model.joblib canary" not in caplog.text
+    record = next(
+        record
+        for record in caplog.records
+        if "readiness check failed" in record.getMessage()
+    )
+    assert record.levelno == logging.ERROR
+    assert record.getMessage().startswith(
+        "readiness check failed route=/ready status=503 "
+        "error_category=prediction_models_not_ready "
+        "error_type=FileNotFoundError error_location=api.py:"
+    )
 
 
 def test_readiness_failure_is_safe_and_emits_the_fixed_category(client, caplog):

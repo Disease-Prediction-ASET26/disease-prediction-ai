@@ -78,6 +78,7 @@ for _method in _METHODS:
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _READINESS_FAILURE_KEY = "prediction.observability.readiness_failure"
+_MODEL_FAILURE_KEY = "prediction.observability.model_failure"
 _SAFE_EXCEPTION_TYPES = frozenset(
     {
         "ArithmeticError",
@@ -148,6 +149,11 @@ def record_readiness_failure(scope: dict, error: Exception) -> None:
     scope[_READINESS_FAILURE_KEY] = _safe_error_details(
         type(error), error.__traceback__
     )
+
+
+def record_model_failure(scope: dict, error: Exception) -> None:
+    """Store bounded model setup diagnostics for the request completion log."""
+    scope[_MODEL_FAILURE_KEY] = _safe_error_details(type(error), error.__traceback__)
 
 
 class _SafeServerErrorFilter(logging.Filter):
@@ -272,6 +278,8 @@ class ObservabilityMiddleware:
                 _READINESS_FAILURES.inc()
                 details = scope.pop(_READINESS_FAILURE_KEY, None)
                 if details is None:
+                    details = scope.pop(_MODEL_FAILURE_KEY, None)
+                if details is None:
                     _LOGGER.error(
                         "readiness check failed route=/ready status=%s "
                         "error_category=prediction_models_not_ready",
@@ -350,7 +358,17 @@ class ObservabilityMiddleware:
                         # for server spans. Keep exception details on their
                         # separate safe attributes when a handler raised.
                         span.set_attribute("error.type", str(status))
-                    if not diagnostics:
+                    model_failure = scope.pop(_MODEL_FAILURE_KEY, None)
+                    if model_failure is not None and status >= 500:
+                        name, location = model_failure
+                        span.set_attribute("exception.type", name)
+                        span.set_attribute("exception.location", location)
+                        span.set_attribute("error.category", "model_not_configured")
+                        diagnostics = (
+                            " error_category=model_not_configured"
+                            f" error_type={name} error_location={location}"
+                        )
+                    elif not diagnostics:
                         # The middleware cannot distinguish an HTTPException from a
                         # handler that returns a 5xx response directly.
                         diagnostics = " error_category=handled_server_error"

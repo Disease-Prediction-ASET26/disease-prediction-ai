@@ -41,6 +41,7 @@ from .knowledge import (
 from .models import DiseasePrediction
 from .observability import (
     ObservabilityMiddleware,
+    record_model_failure,
     record_readiness_failure,
     stage,
     start_observability,
@@ -289,16 +290,17 @@ def _build_knowledge() -> DiseaseKnowledgeBase:
     return DiseaseKnowledgeBase.from_csv(description_path, precaution_path)
 
 
-def get_pipeline() -> PredictionPipeline:
+def get_pipeline(request: Request) -> PredictionPipeline:
     """FastAPI dependency: return the cached pipeline or a 503 if untrained."""
     try:
         return _build_pipeline()
     except FileNotFoundError as exc:
-        # Model paths are deployment details; the request log retains the route,
-        # status, and safe HTTP exception category for diagnosis.
+        # Preserve only bounded diagnostics. Model paths and exception messages
+        # are deployment details and must not reach logs, spans, or the response.
+        record_model_failure(request.scope, exc)
         raise HTTPException(
             status_code=503, detail="Prediction model is not configured."
-        ) from exc
+        ) from None
 
 
 def get_knowledge() -> DiseaseKnowledgeBase:
