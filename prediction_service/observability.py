@@ -23,7 +23,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from prometheus_client import Counter, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 _ROUTES = {
     "/predict": "/predict",
@@ -31,6 +31,11 @@ _ROUTES = {
     "/map-symptoms": "/map-symptoms",
     "/red-flags/check": "/red-flags/check",
 }
+_METRIC_ROUTES = tuple(
+    dict.fromkeys((*_ROUTES.values(), "/diseases/{name}", "unmatched"))
+)
+_METHODS = ("GET", "POST", "OTHER")
+_STATUS_CLASSES = ("1xx", "2xx", "3xx", "4xx", "5xx")
 _STAGES = frozenset(
     {"parsing", "extraction", "negation", "linking", "classification", "enrichment"}
 )
@@ -53,8 +58,23 @@ _STAGE_DURATION = Histogram(
 _STAGE_FAILURES = Counter(
     "prediction_stage_failures", "Prediction stage failures", ("stage",)
 )
+_TELEMETRY_READY = Gauge(
+    "prediction_telemetry_ready",
+    "Indicates that bounded prediction telemetry is initialized",
+)
+_TELEMETRY_READY.set(1)
+_READINESS_FAILURES = Counter(
+    "prediction_readiness_failures",
+    "Failed prediction model readiness checks",
+)
 for _stage in _STAGES:
+    _STAGE_DURATION.labels(stage=_stage)
     _STAGE_FAILURES.labels(stage=_stage)
+for _method in _METHODS:
+    for _route in _METRIC_ROUTES:
+        _REQUEST_DURATION.labels(method=_method, route=_route)
+        for _status in _STATUS_CLASSES:
+            _REQUESTS.labels(method=_method, route=_route, status=_status)
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _SAFE_EXCEPTION_TYPES = frozenset(
@@ -81,6 +101,18 @@ _SAFE_EXCEPTION_TYPES = frozenset(
 )
 
 
+def _safe_http_status(status: object) -> int:
+    """Return a valid HTTP status for telemetry, treating invalid values as 500."""
+    if type(status) is int and 100 <= status <= 599:
+        return status
+    return 500
+
+
+def _status_class(status: object) -> str:
+    """Map every internal status value to one of the five bounded HTTP classes."""
+    return f"{_safe_http_status(status) // 100}xx"
+
+
 def _safe_error_location(tb: TracebackType | None) -> str:
     location = "external"
     while tb is not None:
@@ -99,11 +131,15 @@ def _safe_error_location(tb: TracebackType | None) -> str:
     return location
 
 
-def _safe_error_details(error_type, tb: TracebackType | None) -> tuple[str, str]:
+def _safe_exception_type(error_type) -> str:
     name = error_type.__name__ if error_type is not None else "UnexpectedError"
     if name not in _SAFE_EXCEPTION_TYPES:
-        name = "UnexpectedError"
-    return name, _safe_error_location(tb)
+        return "UnexpectedError"
+    return name
+
+
+def _safe_error_details(error_type, tb: TracebackType | None) -> tuple[str, str]:
+    return _safe_exception_type(error_type), _safe_error_location(tb)
 
 
 class _SafeServerErrorFilter(logging.Filter):
@@ -158,8 +194,9 @@ def stage(name: str) -> Iterator[None]:
     ) as span:
         try:
             yield
-        except Exception:
+        except Exception as error:
             _STAGE_FAILURES.labels(stage=name).inc()
+            span.set_attribute("exception.type", _safe_exception_type(type(error)))
             span.set_status(Status(StatusCode.ERROR))
             raise
         finally:
@@ -187,8 +224,39 @@ class ObservabilityMiddleware:
 
             await self.app(scope, receive, safe_lifespan_send)
             return
-        if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
+        if scope["type"] != "http" or scope["path"] == "/health":
             await self.app(scope, receive, send)
+            return
+
+        if scope["path"] == "/ready":
+            status = 200
+
+            async def send_with_readiness_status(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = _safe_http_status(message["status"])
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_with_readiness_status)
+            except Exception as error:
+                _READINESS_FAILURES.inc()
+                name, location = _safe_error_details(type(error), error.__traceback__)
+                _LOGGER.error(
+                    "readiness check failed route=/ready "
+                    "error_category=readiness_handler_failed error_type=%s "
+                    "error_location=%s",
+                    name,
+                    location,
+                )
+                raise
+            if status >= 500:
+                _READINESS_FAILURES.inc()
+                _LOGGER.error(
+                    "readiness check failed route=/ready status=%s "
+                    "error_category=prediction_models_not_ready",
+                    status,
+                )
             return
 
         path = scope["path"]
@@ -211,7 +279,7 @@ class ObservabilityMiddleware:
         async def send_with_status(message):
             nonlocal status
             if message["type"] == "http.response.start":
-                status = message["status"]
+                status = _safe_http_status(message["status"])
             await send(message)
 
         with trace.get_tracer(__name__).start_as_current_span(
@@ -230,14 +298,21 @@ class ObservabilityMiddleware:
             except Exception as error:
                 failed = True
                 name, location = _safe_error_details(type(error), error.__traceback__)
+                span.set_attribute("exception.type", name)
                 diagnostics = f" error_type={name} error_location={location}"
                 raise
             finally:
                 span.set_attribute("http.response.status_code", status)
-                if status >= 500 or failed:
+                is_error = status >= 500 or failed
+                if is_error:
                     span.set_status(Status(StatusCode.ERROR))
+                    if not diagnostics:
+                        # The middleware cannot distinguish an HTTPException from a
+                        # handler that returns a 5xx response directly.
+                        diagnostics = " error_category=handled_server_error"
+                        span.set_attribute("error.category", "handled_server_error")
                 _REQUESTS.labels(
-                    method=method, route=route, status=f"{status // 100}xx"
+                    method=method, route=route, status=_status_class(status)
                 ).inc()
                 _REQUEST_DURATION.labels(method=method, route=route).observe(
                     time.perf_counter() - started, exemplar=_exemplar()
@@ -248,23 +323,25 @@ class ObservabilityMiddleware:
                     and context.is_valid
                     and context.trace_flags.sampled
                 ):
-                    _LOGGER.info(
+                    log = _LOGGER.error if is_error else _LOGGER.info
+                    log(
                         "request completed method=%s route=%s status=%s error=%s%s trace_id=%032x span_id=%016x",
                         method,
                         route,
                         status,
-                        str(failed).lower(),
+                        str(is_error).lower(),
                         diagnostics,
                         context.trace_id,
                         context.span_id,
                     )
                 else:
-                    _LOGGER.info(
+                    log = _LOGGER.error if is_error else _LOGGER.info
+                    log(
                         "request completed method=%s route=%s status=%s error=%s%s",
                         method,
                         route,
                         status,
-                        str(failed).lower(),
+                        str(is_error).lower(),
                         diagnostics,
                     )
 
