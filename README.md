@@ -552,9 +552,12 @@ responses and unhandled failures use ERROR and mark the request as an error.
 Sampled requests also include trace and span IDs. WebSocket support is disabled
 in the documented and container commands;
 the API does not provide WebSocket routes.
-Error spans include an allowlisted exception type and app-relative source
-location when an exception is available; successful spans do not include
-either field. They never include exception messages or stack traces.
+HTTP server spans set `error.type` to the bounded status code for 5xx responses;
+4xx responses do not set it. Prediction-stage error spans set `error.type` to
+the allowlisted exception type. When an exception is available, spans also
+include the allowlisted `exception.type` and app-relative source location;
+successful spans do not include these fields. Spans never include exception
+messages or stack traces.
 Handled 5xx responses include the fixed `handled_server_error` category in the
 request log and error span, without recording a response detail or exception message. A
 missing-model response also avoids returning the server's model path.

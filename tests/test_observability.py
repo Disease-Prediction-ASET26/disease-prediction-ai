@@ -102,6 +102,10 @@ def test_parent_and_stages_exclude_sensitive_data(monkeypatch, caplog):
     assert all(
         span.attributes["exception.type"] == "AttributeError" for span in error_spans
     )
+    server_error = next(span for span in error_spans if span.name == "GET unmatched")
+    stage_error = next(span for span in error_spans if span.name == "classification")
+    assert server_error.attributes["error.type"] == "500"
+    assert stage_error.attributes["error.type"] == "AttributeError"
     assert all(
         re.fullmatch(
             r"vocabulary\.py:[1-9][0-9]{0,5}", span.attributes["exception.location"]
@@ -112,6 +116,30 @@ def test_parent_and_stages_exclude_sensitive_data(monkeypatch, caplog):
     assert all("NoneType" not in span.to_json() for span in error_spans)
     assert all("/home/" not in span.to_json() for span in error_spans)
     assert "NoneType" not in caplog.text
+    provider.shutdown()
+
+
+def test_http_error_type_is_bounded_and_omitted_for_server_client_errors(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(observability.trace, "get_tracer", provider.get_tracer)
+    client = TestClient(_app(), raise_server_exceptions=False)
+
+    assert client.get("/missing").status_code == 404
+    assert client.get("/handled-error").status_code == 503
+
+    spans = exporter.get_finished_spans()
+    client_error = next(
+        span for span in spans if span.attributes["http.response.status_code"] == 404
+    )
+    server_error = next(
+        span for span in spans if span.attributes["http.response.status_code"] == 503
+    )
+    assert "error.type" not in client_error.attributes
+    assert server_error.attributes["error.type"] == "503"
+    assert "exception.type" not in server_error.attributes
+    assert "private-canary-detail" not in " ".join(span.to_json() for span in spans)
     provider.shutdown()
 
 
