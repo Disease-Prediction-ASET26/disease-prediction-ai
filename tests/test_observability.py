@@ -5,6 +5,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
 from opentelemetry import trace
@@ -26,6 +27,31 @@ def test_safe_duration_ms_is_non_negative_and_bounded():
     assert observability._safe_duration_ms(float("nan")) == 0
     assert observability._safe_duration_ms(float("inf")) == 999_999_999
     assert observability._safe_duration_ms(1_000_000) == 999_999_999
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected_environment"),
+    [
+        (None, "local"),
+        ("development", "development"),
+        ("production", "production"),
+        ("local", "local"),
+        ("staging", "unknown"),
+        ("", "unknown"),
+    ],
+)
+def test_trace_resource_uses_bounded_service_and_environment(
+    monkeypatch, environment, expected_environment
+):
+    if environment is None:
+        monkeypatch.delenv("DEPLOYMENT_ENVIRONMENT", raising=False)
+    else:
+        monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", environment)
+
+    attributes = observability._trace_resource().attributes
+
+    assert attributes["service.name"] == "ai"
+    assert attributes["deployment.environment.name"] == expected_environment
 
 
 def _app(
