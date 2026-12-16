@@ -196,6 +196,9 @@ def background(tasks: BackgroundTasks):
             urlopen(f"{base}/source", timeout=5)
         assert error.value.code == 500
         for endpoint in ("health", "ready"):
+            with urlopen(f"{base}/{endpoint}", timeout=5) as response:
+                assert response.status == 200
+        for endpoint in ("health", "ready"):
             with pytest.raises(HTTPError) as error:
                 urlopen(
                     f"{base}/{endpoint}?fail=true&query=private-query-canary", timeout=5
@@ -287,7 +290,12 @@ def background(tasks: BackgroundTasks):
     assert "unknown-private-path" not in output
     assert "Traceback" not in output
     assert "route=/health" not in output
-    assert "route=/ready" not in output
+    assert (
+        output.count(
+            "readiness check failed route=/ready error_category=readiness_handler_failed"
+        )
+        == 1
+    )
     if sampled:
         assert "trace_id=11111111111111111111111111111111 span_id=" in output
         for endpoint, error_type, trace_id in cases:
