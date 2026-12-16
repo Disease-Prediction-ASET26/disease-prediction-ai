@@ -77,6 +77,7 @@ for _method in _METHODS:
             _REQUESTS.labels(method=_method, route=_route, status=_status)
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
+_READINESS_FAILURE_KEY = "prediction.observability.readiness_failure"
 _SAFE_EXCEPTION_TYPES = frozenset(
     {
         "ArithmeticError",
@@ -140,6 +141,13 @@ def _safe_exception_type(error_type) -> str:
 
 def _safe_error_details(error_type, tb: TracebackType | None) -> tuple[str, str]:
     return _safe_exception_type(error_type), _safe_error_location(tb)
+
+
+def record_readiness_failure(scope: dict, error: Exception) -> None:
+    """Store bounded readiness diagnostics for the request completion log."""
+    scope[_READINESS_FAILURE_KEY] = _safe_error_details(
+        type(error), error.__traceback__
+    )
 
 
 class _SafeServerErrorFilter(logging.Filter):
@@ -262,11 +270,23 @@ class ObservabilityMiddleware:
                 raise
             if status >= 500:
                 _READINESS_FAILURES.inc()
-                _LOGGER.error(
-                    "readiness check failed route=/ready status=%s "
-                    "error_category=prediction_models_not_ready",
-                    status,
-                )
+                details = scope.pop(_READINESS_FAILURE_KEY, None)
+                if details is None:
+                    _LOGGER.error(
+                        "readiness check failed route=/ready status=%s "
+                        "error_category=prediction_models_not_ready",
+                        status,
+                    )
+                else:
+                    name, location = details
+                    _LOGGER.error(
+                        "readiness check failed route=/ready status=%s "
+                        "error_category=prediction_models_not_ready error_type=%s "
+                        "error_location=%s",
+                        status,
+                        name,
+                        location,
+                    )
             elif status >= 400:
                 # A rejected probe is useful context, but it does not mean the
                 # model service itself is unhealthy and must not page as ERROR.
