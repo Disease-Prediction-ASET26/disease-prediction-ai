@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 _PARENT = "00-11111111111111111111111111111111-2222222222222222-01"
+_UNSAMPLED_PARENT = "00-33333333333333333333333333333333-4444444444444444-00"
 
 
 def _port():
@@ -155,6 +157,15 @@ def background(tasks: BackgroundTasks):
         )
         with urlopen(request, timeout=5) as response:
             assert response.status == 200
+        if sampled:
+            request = Request(
+                f"{base}/predict?query=private-query-canary",
+                data=b"private-body-canary",
+                headers={"traceparent": _UNSAMPLED_PARENT},
+                method="POST",
+            )
+            with urlopen(request, timeout=5) as response:
+                assert response.status == 200
         request = Request(
             f"{base}/predict?query=private-query-canary",
             data=b"private-body-canary",
@@ -282,6 +293,14 @@ def background(tasks: BackgroundTasks):
     assert (
         "request completed method=GET route=unmatched status=200 error=true" in output
     )
+    completion_lines = [
+        line for line in output.splitlines() if "request completed" in line
+    ]
+    assert completion_lines
+    assert all(
+        re.search(r"\bduration_ms=[0-9]{1,9}(?:\s|$)", line)
+        for line in completion_lines
+    )
     # One each for the unhandled and source requests, both probes, stream,
     # background task, and six simultaneous failed requests.
     assert output.count("ASGI operation failed type=") == 12
@@ -299,6 +318,14 @@ def background(tasks: BackgroundTasks):
     )
     if sampled:
         assert "trace_id=11111111111111111111111111111111 span_id=" in output
+        predict_logs = [
+            line
+            for line in completion_lines
+            if "method=POST route=/predict status=200" in line
+        ]
+        assert len(predict_logs) == 2
+        assert sum("trace_id=" in line for line in predict_logs) == 1
+        assert sum("trace_id=" not in line for line in predict_logs) == 1
         for endpoint, error_type, trace_id in cases:
             lines = [
                 line for line in output.splitlines() if f"trace_id={trace_id} " in line

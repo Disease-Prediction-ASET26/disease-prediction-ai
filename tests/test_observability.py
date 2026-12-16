@@ -20,6 +20,14 @@ from prediction_service import observability
 from prediction_service.vocabulary import normalise_symptom
 
 
+def test_safe_duration_ms_is_non_negative_and_bounded():
+    assert observability._safe_duration_ms(0.0129) == 12
+    assert observability._safe_duration_ms(-1) == 0
+    assert observability._safe_duration_ms(float("nan")) == 0
+    assert observability._safe_duration_ms(float("inf")) == 999_999_999
+    assert observability._safe_duration_ms(1_000_000) == 999_999_999
+
+
 def _app(
     *, readiness_failure=False, readiness_status=None, readiness_handler_error=False
 ):
