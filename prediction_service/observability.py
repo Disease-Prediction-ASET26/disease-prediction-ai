@@ -23,7 +23,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from prometheus_client import Counter, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 _ROUTES = {
     "/predict": "/predict",
@@ -57,6 +57,15 @@ _STAGE_DURATION = Histogram(
 )
 _STAGE_FAILURES = Counter(
     "prediction_stage_failures", "Prediction stage failures", ("stage",)
+)
+_TELEMETRY_READY = Gauge(
+    "prediction_telemetry_ready",
+    "Indicates that bounded prediction telemetry is initialized",
+)
+_TELEMETRY_READY.set(1)
+_READINESS_FAILURES = Counter(
+    "prediction_readiness_failures",
+    "Failed prediction model readiness checks",
 )
 for _stage in _STAGES:
     _STAGE_DURATION.labels(stage=_stage)
@@ -215,8 +224,39 @@ class ObservabilityMiddleware:
 
             await self.app(scope, receive, safe_lifespan_send)
             return
-        if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
+        if scope["type"] != "http" or scope["path"] == "/health":
             await self.app(scope, receive, send)
+            return
+
+        if scope["path"] == "/ready":
+            status = 200
+
+            async def send_with_readiness_status(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = _safe_http_status(message["status"])
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_with_readiness_status)
+            except Exception as error:
+                _READINESS_FAILURES.inc()
+                name, location = _safe_error_details(type(error), error.__traceback__)
+                _LOGGER.error(
+                    "readiness check failed route=/ready "
+                    "error_category=readiness_handler_failed error_type=%s "
+                    "error_location=%s",
+                    name,
+                    location,
+                )
+                raise
+            if status >= 500:
+                _READINESS_FAILURES.inc()
+                _LOGGER.error(
+                    "readiness check failed route=/ready status=%s "
+                    "error_category=prediction_models_not_ready",
+                    status,
+                )
             return
 
         path = scope["path"]
@@ -269,7 +309,8 @@ class ObservabilityMiddleware:
                     if not diagnostics:
                         # The middleware cannot distinguish an HTTPException from a
                         # handler that returns a 5xx response directly.
-                        diagnostics = " error_type=handled_server_error"
+                        diagnostics = " error_category=handled_server_error"
+                        span.set_attribute("error.category", "handled_server_error")
                 _REQUESTS.labels(
                     method=method, route=route, status=_status_class(status)
                 ).inc()

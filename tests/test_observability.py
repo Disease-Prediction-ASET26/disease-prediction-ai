@@ -18,7 +18,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from prediction_service import observability
 
 
-def _app():
+def _app(*, readiness_failure=False):
     app = FastAPI()
     app.add_middleware(observability.ObservabilityMiddleware)
 
@@ -30,6 +30,12 @@ def _app():
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready():
+        if readiness_failure:
+            raise HTTPException(status_code=503, detail="private-canary-detail")
+        return {"status": "ready"}
 
     @app.get("/error")
     def error():
@@ -169,6 +175,7 @@ def test_metrics_do_not_depend_on_tracing_and_probes_are_excluded(monkeypatch, c
         if s.name.endswith("_total")
     )
     assert client.get("/health").status_code == 200
+    assert client.get("/ready").status_code == 200
     assert (
         sum(
             s.value
@@ -214,14 +221,37 @@ def test_handled_server_errors_keep_a_neutral_safe_category(caplog):
         record for record in caplog.records if "status=503" in record.getMessage()
     )
     assert request_record.levelno == logging.ERROR
-    assert "error_type=handled_server_error" in request_record.getMessage()
+    assert "error_category=handled_server_error" in request_record.getMessage()
     assert "private-canary-detail" not in caplog.text
 
     assert client.get("/returned-server-error").status_code == 503
     returned_response_record = [
         record for record in caplog.records if "status=503" in record.getMessage()
     ][-1]
-    assert "error_type=handled_server_error" in returned_response_record.getMessage()
+    assert (
+        "error_category=handled_server_error" in returned_response_record.getMessage()
+    )
+
+
+def test_failed_readiness_is_counted_and_logged_without_exception_details(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    failures = observability._READINESS_FAILURES
+    before = failures._value.get()
+    client = TestClient(_app(readiness_failure=True), raise_server_exceptions=False)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert failures._value.get() == before + 1
+    record = next(
+        record
+        for record in caplog.records
+        if "readiness check failed" in record.getMessage()
+    )
+    assert record.levelno == logging.ERROR
+    assert "route=/ready" in record.getMessage()
+    assert "error_category=prediction_models_not_ready" in record.getMessage()
+    assert "private-canary-detail" not in caplog.text
 
 
 def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():
@@ -234,6 +264,19 @@ def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():
 
     assert set(samples) == observability._STAGES
     assert samples["enrichment"] == 0
+
+
+def test_telemetry_readiness_gauge_is_exposed_without_request_traffic():
+    samples = [
+        sample
+        for metric in observability._TELEMETRY_READY.collect()
+        for sample in metric.samples
+        if sample.name == "prediction_telemetry_ready"
+    ]
+
+    assert len(samples) == 1
+    assert samples[0].labels == {}
+    assert samples[0].value == 1
 
 
 def test_request_and_duration_metrics_expose_bounded_idle_series():

@@ -521,11 +521,16 @@ durations and a stage failure counter. The counter exposes a zero-valued series
 for each fixed stage, even before its first failure. Request counters and
 request duration histograms are initialized for each fixed route, method, and
 status combination. Stage duration histograms are initialized for each stage.
+`prediction_telemetry_ready` stays at `1` when this bounded metric set is
+initialized, even before traffic arrives. The production alert uses it to
+detect a scraped AI endpoint that is missing the application's telemetry.
 These metrics are available at zero before traffic arrives.
 Only HTTP status classes from 1xx through 5xx are emitted; invalid internal
 status values are recorded as 500/5xx.
-Failure counts and other metrics do not depend on tracing. Health and readiness
-probes are excluded.
+Failure counts and other metrics do not depend on tracing. Successful health
+and readiness probes stay quiet; failed readiness checks increment the
+label-free `prediction_readiness_failures_total` counter and log a fixed
+category without the failure detail.
 Metrics and traces contain fixed route and stage names, not request bodies,
 query values, symptoms, or exception messages.
 FastAPI's native telemetry is disabled to avoid duplicate spans and raw URL
@@ -550,7 +555,7 @@ the API does not provide WebSocket routes.
 Error spans include an allowlisted exception type when an exception is
 available; successful spans do not include it.
 Handled 5xx responses include the fixed `handled_server_error` category in the
-request log, without recording a response detail or exception message. A
+request log and error span, without recording a response detail or exception message. A
 missing-model response also avoids returning the server's model path.
 For unexpected server exceptions, the request log includes an allowlisted
 exception type and an application source location when available. Uvicorn also

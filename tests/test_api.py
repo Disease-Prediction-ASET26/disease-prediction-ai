@@ -112,7 +112,24 @@ def test_missing_model_response_does_not_expose_server_path(
     assert response.json()["detail"] == "Prediction model is not configured."
     assert "/srv/private-models" not in response.text
     assert "private symptom canary" not in caplog.text
-    assert "error_type=handled_server_error" in caplog.text
+    assert "error_category=handled_server_error" in caplog.text
+
+
+def test_readiness_failure_is_safe_and_emits_the_fixed_category(client, caplog):
+    class BrokenPipeline:
+        def warm_up(self):
+            raise RuntimeError("private-canary-readiness-detail")
+
+    app.dependency_overrides[get_pipeline] = lambda: BrokenPipeline()
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Prediction models are not ready."
+    assert "private-canary-readiness-detail" not in response.text
+    assert "private-canary-readiness-detail" not in caplog.text
+    assert "error_category=prediction_models_not_ready" in caplog.text
 
 
 def test_predict_returns_ranked_diseases(client):
