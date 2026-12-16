@@ -20,7 +20,9 @@ from prediction_service import observability
 from prediction_service.vocabulary import normalise_symptom
 
 
-def _app(*, readiness_failure=False):
+def _app(
+    *, readiness_failure=False, readiness_status=None, readiness_handler_error=False
+):
     app = FastAPI()
     app.add_middleware(observability.ObservabilityMiddleware)
 
@@ -35,8 +37,12 @@ def _app(*, readiness_failure=False):
 
     @app.get("/ready")
     def ready():
+        if readiness_handler_error:
+            return normalise_symptom(None)
         if readiness_failure:
             raise HTTPException(status_code=503, detail="private-canary-detail")
+        if readiness_status is not None:
+            return Response(status_code=readiness_status)
         return {"status": "ready"}
 
     @app.get("/error")
@@ -260,8 +266,54 @@ def test_failed_readiness_is_counted_and_logged_without_exception_details(caplog
     )
     assert record.levelno == logging.ERROR
     assert "route=/ready" in record.getMessage()
+    assert "status=503" in record.getMessage()
     assert "error_category=prediction_models_not_ready" in record.getMessage()
     assert "private-canary-detail" not in caplog.text
+
+
+def test_readiness_handler_exception_keeps_only_safe_type_and_location(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    client = TestClient(
+        _app(readiness_handler_error=True), raise_server_exceptions=False
+    )
+
+    response = client.get("/ready?private=canary")
+
+    assert response.status_code == 500
+    record = next(
+        record
+        for record in caplog.records
+        if "readiness check failed" in record.getMessage()
+    )
+    assert record.levelno == logging.ERROR
+    assert record.getMessage().startswith(
+        "readiness check failed route=/ready status=500 "
+        "error_category=readiness_handler_failed error_type=AttributeError "
+    )
+    assert re.search(
+        r"error_location=vocabulary\.py:[1-9][0-9]{0,5}$", record.getMessage()
+    )
+    assert "canary" not in caplog.text
+    assert "NoneType" not in caplog.text
+
+
+def test_rejected_readiness_request_is_info_and_omits_response_details(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    client = TestClient(_app(readiness_status=404), raise_server_exceptions=False)
+
+    response = client.get("/ready?private=canary")
+
+    assert response.status_code == 404
+    record = next(
+        record
+        for record in caplog.records
+        if "readiness check failed" in record.getMessage()
+    )
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "readiness check failed route=/ready status=404 error_category=client_rejected"
+    )
+    assert "canary" not in caplog.text
 
 
 def test_stage_failure_counter_exposes_zero_series_for_each_known_stage():

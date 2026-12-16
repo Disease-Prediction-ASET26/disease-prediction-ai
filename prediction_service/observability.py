@@ -245,11 +245,16 @@ class ObservabilityMiddleware:
                 await self.app(scope, receive, send_with_readiness_status)
             except Exception as error:
                 _READINESS_FAILURES.inc()
+                # If the handler failed before returning a response, record a
+                # server error status. A response that already began with a
+                # 5xx keeps its actual status.
+                status = max(status, 500)
                 name, location = _safe_error_details(type(error), error.__traceback__)
                 _LOGGER.error(
-                    "readiness check failed route=/ready "
+                    "readiness check failed route=/ready status=%s "
                     "error_category=readiness_handler_failed error_type=%s "
                     "error_location=%s",
+                    status,
                     name,
                     location,
                 )
@@ -259,6 +264,14 @@ class ObservabilityMiddleware:
                 _LOGGER.error(
                     "readiness check failed route=/ready status=%s "
                     "error_category=prediction_models_not_ready",
+                    status,
+                )
+            elif status >= 400:
+                # A rejected probe is useful context, but it does not mean the
+                # model service itself is unhealthy and must not page as ERROR.
+                _LOGGER.info(
+                    "readiness check failed route=/ready status=%s "
+                    "error_category=client_rejected",
                     status,
                 )
             return
