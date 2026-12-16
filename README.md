@@ -798,6 +798,9 @@ Run the bundled demo (as a module, from the project root):
 python -m prediction_service.demo_parser
 ```
 
+The demo prints aggregate extraction counts and vector size only. It does not
+print the input text or extracted clinical terms.
+
 Or use the parser directly:
 
 ```python
