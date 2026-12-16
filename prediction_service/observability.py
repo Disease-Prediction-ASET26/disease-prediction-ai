@@ -37,6 +37,7 @@ _METRIC_ROUTES = tuple(
 )
 _METHODS = ("GET", "POST", "OTHER")
 _STATUS_CLASSES = ("1xx", "2xx", "3xx", "4xx", "5xx")
+_DEPLOYMENT_ENVIRONMENTS = frozenset({"development", "production", "local"})
 _STAGES = frozenset(
     {"parsing", "extraction", "negation", "linking", "classification", "enrichment"}
 )
@@ -113,6 +114,19 @@ def _safe_duration_ms(elapsed_seconds: float) -> int:
     if math.isinf(elapsed_ms):
         return _MAX_LOG_DURATION_MS if elapsed_ms > 0 else 0
     return min(int(elapsed_ms), _MAX_LOG_DURATION_MS)
+
+
+def _trace_resource() -> Resource:
+    """Return trace identity fields with a bounded deployment environment."""
+    environment = os.getenv("DEPLOYMENT_ENVIRONMENT", "local")
+    if environment not in _DEPLOYMENT_ENVIRONMENTS:
+        environment = "unknown"
+    return Resource.create(
+        {
+            "service.name": "ai",
+            "deployment.environment.name": environment,
+        }
+    )
 
 
 def _safe_http_status(status: object) -> int:
@@ -433,14 +447,7 @@ def start_observability():
             raise ValueError("TRACING_SAMPLE_RATE must be between 0 and 1")
         provider = TracerProvider(
             sampler=ParentBased(TraceIdRatioBased(rate)),
-            resource=Resource.create(
-                {
-                    "service.name": "disease-prediction-ai",
-                    "deployment.environment.name": os.getenv(
-                        "DEPLOYMENT_ENVIRONMENT", "local"
-                    ),
-                }
-            ),
+            resource=_trace_resource(),
         )
         exporter = OTLPSpanExporter(
             endpoint=os.getenv("TRACING_ENDPOINT", "http://localhost:4318/v1/traces"),
