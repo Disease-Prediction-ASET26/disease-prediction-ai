@@ -199,6 +199,7 @@ def stage(name: str) -> Iterator[None]:
             exception_type, location = _safe_error_details(
                 type(error), error.__traceback__
             )
+            span.set_attribute("error.type", exception_type)
             span.set_attribute("exception.type", exception_type)
             span.set_attribute("exception.location", location)
             span.set_status(Status(StatusCode.ERROR))
@@ -324,6 +325,11 @@ class ObservabilityMiddleware:
                 is_error = status >= 500 or failed
                 if is_error:
                     span.set_status(Status(StatusCode.ERROR))
+                    if status >= 500:
+                        # The HTTP status is a bounded, useful error category
+                        # for server spans. Keep exception details on their
+                        # separate safe attributes when a handler raised.
+                        span.set_attribute("error.type", str(status))
                     if not diagnostics:
                         # The middleware cannot distinguish an HTTPException from a
                         # handler that returns a 5xx response directly.
