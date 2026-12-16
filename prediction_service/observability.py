@@ -8,6 +8,7 @@ exception messages and baggage are never passed to the telemetry SDK.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from collections.abc import Iterator
@@ -101,6 +102,17 @@ _SAFE_EXCEPTION_TYPES = frozenset(
         "ValueError",
     }
 )
+_MAX_LOG_DURATION_MS = 999_999_999
+
+
+def _safe_duration_ms(elapsed_seconds: float) -> int:
+    """Return a non-negative, bounded duration value for request logs."""
+    elapsed_ms = elapsed_seconds * 1000
+    if math.isnan(elapsed_ms) or elapsed_ms < 0:
+        return 0
+    if math.isinf(elapsed_ms):
+        return _MAX_LOG_DURATION_MS if elapsed_ms > 0 else 0
+    return min(int(elapsed_ms), _MAX_LOG_DURATION_MS)
 
 
 def _safe_http_status(status: object) -> int:
@@ -376,8 +388,10 @@ class ObservabilityMiddleware:
                 _REQUESTS.labels(
                     method=method, route=route, status=_status_class(status)
                 ).inc()
+                elapsed_seconds = max(time.perf_counter() - started, 0.0)
+                duration_ms = _safe_duration_ms(elapsed_seconds)
                 _REQUEST_DURATION.labels(method=method, route=route).observe(
-                    time.perf_counter() - started, exemplar=_exemplar()
+                    elapsed_seconds, exemplar=_exemplar()
                 )
                 context = span.get_span_context()
                 if (
@@ -387,11 +401,12 @@ class ObservabilityMiddleware:
                 ):
                     log = _LOGGER.error if is_error else _LOGGER.info
                     log(
-                        "request completed method=%s route=%s status=%s error=%s%s trace_id=%032x span_id=%016x",
+                        "request completed method=%s route=%s status=%s error=%s duration_ms=%s%s trace_id=%032x span_id=%016x",
                         method,
                         route,
                         status,
                         str(is_error).lower(),
+                        duration_ms,
                         diagnostics,
                         context.trace_id,
                         context.span_id,
@@ -399,11 +414,12 @@ class ObservabilityMiddleware:
                 else:
                     log = _LOGGER.error if is_error else _LOGGER.info
                     log(
-                        "request completed method=%s route=%s status=%s error=%s%s",
+                        "request completed method=%s route=%s status=%s error=%s duration_ms=%s%s",
                         method,
                         route,
                         status,
                         str(is_error).lower(),
+                        duration_ms,
                         diagnostics,
                     )
 

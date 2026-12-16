@@ -550,7 +550,9 @@ delivery can be lost when the collector is unavailable. The service disables
 Uvicorn access and ASGI trace logs and logs the fixed method, route, and response
 status for each non-probe request. Completed 1xx–4xx responses use INFO; 5xx
 responses and unhandled failures use ERROR and mark the request as an error.
-Sampled requests also include trace and span IDs. WebSocket support is disabled
+Completion logs include a non-negative integer `duration_ms` capped at
+999,999,999, including when a trace is not sampled. Sampled requests also
+include trace and span IDs. WebSocket support is disabled
 in the documented and container commands;
 the API does not provide WebSocket routes.
 HTTP server spans set `error.type` to the bounded status code for 5xx responses;
