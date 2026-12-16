@@ -530,7 +530,8 @@ status values are recorded as 500/5xx.
 Failure counts and other metrics do not depend on tracing. Successful health
 and readiness probes stay quiet; failed readiness checks increment the
 label-free `prediction_readiness_failures_total` counter and log a fixed
-category without the failure detail.
+category with an allowlisted exception type and app-relative source location
+when available. Logs never include exception messages or stack traces.
 Metrics and traces contain fixed route and stage names, not request bodies,
 query values, symptoms, or exception messages.
 FastAPI's native telemetry is disabled to avoid duplicate spans and raw URL
@@ -561,9 +562,9 @@ messages or stack traces.
 Handled 5xx responses include the fixed `handled_server_error` category in the
 request log and error span, without recording a response detail or exception message. A
 missing-model response also avoids returning the server's model path.
-For unexpected server exceptions, the request log includes an allowlisted
-exception type and an application source location when available. Uvicorn also
-logs these details for server and probe failures. The logs omit exception messages,
+For unexpected server exceptions and failed readiness checks, the request log
+includes an allowlisted exception type and an application source location when
+available. The logs omit exception messages,
 chained causes, and tracebacks. Startup and shutdown failures are logged without
 exception details. This protection starts when the observability module loads;
 it does not sanitize messages from other application or third-party loggers.

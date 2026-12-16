@@ -130,6 +130,8 @@ def test_readiness_failure_is_safe_and_emits_the_fixed_category(client, caplog):
     assert "private-canary-readiness-detail" not in response.text
     assert "private-canary-readiness-detail" not in caplog.text
     assert "error_category=prediction_models_not_ready" in caplog.text
+    assert "readiness check failed route=/ready status=503" in caplog.text
+    assert "error_type=RuntimeError error_location=api.py:" in caplog.text
 
 
 def test_predict_returns_ranked_diseases(client):

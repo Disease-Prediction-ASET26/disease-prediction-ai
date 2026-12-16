@@ -24,7 +24,7 @@ from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .associations import DEFAULT_DATASET_PATH, SymptomAssociationIndex
@@ -41,6 +41,7 @@ from .knowledge import (
 from .models import DiseasePrediction
 from .observability import (
     ObservabilityMiddleware,
+    record_readiness_failure,
     stage,
     start_observability,
     stop_observability,
@@ -386,12 +387,14 @@ def health() -> dict[str, str]:
 
 @app.get("/ready")
 def ready(
+    request: Request,
     pipeline: PredictionPipeline = Depends(get_pipeline),  # noqa: B008
 ) -> dict[str, str]:
     """Warm the NLP models and report ready only when predictions can run."""
     try:
         pipeline.warm_up()
     except Exception as exc:
+        record_readiness_failure(request.scope, exc)
         raise HTTPException(
             status_code=503,
             detail="Prediction models are not ready.",
