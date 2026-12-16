@@ -292,7 +292,8 @@ def background(tasks: BackgroundTasks):
     assert "route=/health" not in output
     assert (
         output.count(
-            "readiness check failed route=/ready error_category=readiness_handler_failed"
+            "readiness check failed route=/ready status=500 "
+            "error_category=readiness_handler_failed"
         )
         == 1
     )
