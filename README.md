@@ -559,9 +559,12 @@ the allowlisted exception type. When an exception is available, spans also
 include the allowlisted `exception.type` and app-relative source location;
 successful spans do not include these fields. Spans never include exception
 messages or stack traces.
-Handled 5xx responses include the fixed `handled_server_error` category in the
-request log and error span, without recording a response detail or exception message. A
-missing-model response also avoids returning the server's model path.
+Handled 5xx responses include a fixed error category in the request log and
+error span, without recording a response detail or exception message. A missing
+model uses `model_not_configured` on API requests and
+`prediction_models_not_ready` on `/ready`; both include only the allowlisted
+exception type and app-relative source location. The response never includes
+the server's model path.
 For unexpected server exceptions and failed readiness checks, the request log
 includes an allowlisted exception type and an application source location when
 available. The logs omit exception messages,
