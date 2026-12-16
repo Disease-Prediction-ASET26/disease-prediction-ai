@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -16,6 +17,7 @@ from opentelemetry.sdk.trace.export import (
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from prediction_service import observability
+from prediction_service.vocabulary import normalise_symptom
 
 
 def _app(*, readiness_failure=False):
@@ -40,7 +42,7 @@ def _app(*, readiness_failure=False):
     @app.get("/error")
     def error():
         with observability.stage("classification"):
-            raise RuntimeError("private-canary-exception")
+            return normalise_symptom(None)
 
     @app.get("/handled-error")
     def handled_error():
@@ -92,10 +94,18 @@ def test_parent_and_stages_exclude_sensitive_data(monkeypatch, caplog):
         "classification",
     }
     assert all(
-        span.attributes["exception.type"] == "RuntimeError" for span in error_spans
+        span.attributes["exception.type"] == "AttributeError" for span in error_spans
+    )
+    assert all(
+        re.fullmatch(
+            r"vocabulary\.py:[1-9][0-9]{0,5}", span.attributes["exception.location"]
+        )
+        for span in error_spans
     )
     assert all("canary" not in span.to_json() for span in error_spans)
-    assert "private-canary-exception" not in caplog.text
+    assert all("NoneType" not in span.to_json() for span in error_spans)
+    assert all("/home/" not in span.to_json() for span in error_spans)
+    assert "NoneType" not in caplog.text
     provider.shutdown()
 
 

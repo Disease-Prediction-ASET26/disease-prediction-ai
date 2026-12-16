@@ -196,7 +196,11 @@ def stage(name: str) -> Iterator[None]:
             yield
         except Exception as error:
             _STAGE_FAILURES.labels(stage=name).inc()
-            span.set_attribute("exception.type", _safe_exception_type(type(error)))
+            exception_type, location = _safe_error_details(
+                type(error), error.__traceback__
+            )
+            span.set_attribute("exception.type", exception_type)
+            span.set_attribute("exception.location", location)
             span.set_status(Status(StatusCode.ERROR))
             raise
         finally:
@@ -299,6 +303,7 @@ class ObservabilityMiddleware:
                 failed = True
                 name, location = _safe_error_details(type(error), error.__traceback__)
                 span.set_attribute("exception.type", name)
+                span.set_attribute("exception.location", location)
                 diagnostics = f" error_type={name} error_location={location}"
                 raise
             finally:
