@@ -223,6 +223,38 @@ def test_extractor_pipeline_is_built_once(fake_transformers):
     assert fake_transformers.pipeline_kwargs["aggregation_strategy"] == "first"
 
 
+def test_extractor_rejects_text_that_would_be_truncated():
+    from types import SimpleNamespace
+
+    from prediction_service.parser import PredictionInputTooLong
+
+    class FakeTokenizer:
+        model_max_length = 512
+
+        def __call__(self, text, **kwargs):
+            assert kwargs["truncation"] is False
+            return {"input_ids": [101, *range(len(text.split())), 102]}
+
+    class FakePipeline:
+        tokenizer = FakeTokenizer()
+        model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=512))
+
+        def __call__(self, _text):
+            raise AssertionError("over-limit input must not reach model inference")
+
+    extractor = ClinicalBertExtractor(pipeline=FakePipeline())
+    with pytest.raises(PredictionInputTooLong, match="512 model tokens"):
+        extractor.extract("headache " * 511)
+
+
+def test_extractor_rejects_excessive_characters_before_loading_model():
+    from prediction_service.parser import MAX_INPUT_CHARACTERS, PredictionInputTooLong
+
+    extractor = ClinicalBertExtractor()
+    with pytest.raises(PredictionInputTooLong, match="characters"):
+        extractor.validate_input("x" * (MAX_INPUT_CHARACTERS + 1))
+
+
 def test_extractor_injected_pipeline_skips_import():
     def fake_pipeline(text):
         return [

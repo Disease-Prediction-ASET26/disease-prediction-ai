@@ -55,6 +55,12 @@ into the feature vector.
 Stop words are deliberately **not** removed — tokens like *no*, *without*, and
 *except* are exactly what NegEx keys off.
 
+Prediction and symptom-parsing endpoints accept at most 8,192 characters and
+reject text that exceeds ClinicalBERT's 512-token input window. The token count
+includes special tokens. Requests are rejected before NER inference, so a symptom
+near the end of a long description is never silently dropped. The same limits
+apply to `/predict`, `/map-symptoms`, and free-text `/red-flags/check`.
+
 A dependency-free `KeywordNegationDetector` is provided as a fallback for
 environments without the scispaCy model (useful for tests and quick local runs).
 

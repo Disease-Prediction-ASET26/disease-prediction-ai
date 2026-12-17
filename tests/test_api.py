@@ -23,7 +23,7 @@ from prediction_service.features import encode_entries
 from prediction_service.followup import FollowUpService
 from prediction_service.knowledge import DiseaseKnowledgeBase
 from prediction_service.models import DiseasePrediction, Severity, SymptomEntryDTO
-from prediction_service.parser import SymptomParser
+from prediction_service.parser import PredictionInputTooLong, SymptomParser
 from prediction_service.pipeline import PredictionPipeline
 
 from .conftest import (
@@ -272,6 +272,30 @@ def test_predict_rejects_empty_text(client):
     _override(_empty_pipeline())
     response = client.post("/predict", json={"text": ""})
     assert response.status_code == 422  # pydantic min_length validation
+
+
+def test_predict_returns_a_safe_validation_error_for_model_input_limit(client):
+    class LimitedExtractor:
+        def extract(self, _text):
+            raise PredictionInputTooLong(
+                "The description is too long for complete analysis. Shorten it to "
+                "at most 512 model tokens and try again."
+            )
+
+    pipeline = PredictionPipeline(
+        _trained_strategy(),
+        SymptomParser(LimitedExtractor(), FakeNegationDetector(), FakeLinker({})),
+    )
+    _override(pipeline)
+
+    response = client.post("/predict", json={"text": "private health input"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "The description is too long for complete analysis. Shorten it to "
+        "at most 512 model tokens and try again."
+    )
+    assert "private health input" not in response.text
 
 
 def test_disease_info_returns_description_and_precautions(client):

@@ -23,6 +23,7 @@ import os
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -46,6 +47,12 @@ from .observability import (
     stage,
     start_observability,
     stop_observability,
+)
+from .parser import (
+    MAX_INPUT_CHARACTERS,
+    MAX_MODEL_TOKENS,
+    ParseResult,
+    PredictionInputTooLong,
 )
 from .persistence import DEFAULT_MODEL_PATH, load_strategy
 from .pipeline import PredictionPipeline
@@ -84,7 +91,11 @@ class PredictRequest(BaseModel):
     text: str = Field(
         ...,
         min_length=1,
-        description="Free-text description of the patient's symptoms.",
+        max_length=MAX_INPUT_CHARACTERS,
+        description=(
+            f"Free-text symptoms; up to {MAX_INPUT_CHARACTERS:,} characters and "
+            f"{MAX_MODEL_TOKENS} model tokens, including special tokens."
+        ),
         examples=["I have a high fever and a cough, but no headache."],
     )
     top_k: int | None = Field(
@@ -180,13 +191,17 @@ class FollowUpAnswer(BaseModel):
 
 
 class FollowUpRequest(BaseModel):
-    confirmed_symptoms: list[str] = Field(
-        default_factory=list,
-        description="Symptoms known present so far (original parse + every "
-        "'yes'), carried back by the client each turn.",
+    confirmed_symptoms: list[Annotated[str, Field(min_length=1, max_length=64)]] = (
+        Field(
+            default_factory=list,
+            max_length=41,
+            description="Symptoms known present so far (original parse + every "
+            "'yes'), carried back by the client each turn.",
+        )
     )
-    denied_symptoms: list[str] = Field(
+    denied_symptoms: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
         default_factory=list,
+        max_length=41,
         description="Symptoms answered 'no' so far, carried back so they are "
         "never asked again.",
     )
@@ -213,7 +228,11 @@ class MapSymptomsRequest(BaseModel):
     text: str = Field(
         ...,
         min_length=1,
-        description="Free-text description of the patient's symptoms.",
+        max_length=MAX_INPUT_CHARACTERS,
+        description=(
+            f"Free-text symptoms; up to {MAX_INPUT_CHARACTERS:,} characters and "
+            f"{MAX_MODEL_TOKENS} model tokens, including special tokens."
+        ),
         examples=["I have a high fever and a cough, but no headache."],
     )
 
@@ -235,10 +254,16 @@ class MapSymptomsResponse(BaseModel):
 class RedFlagCheckRequest(BaseModel):
     text: str | None = Field(
         default=None,
-        description="Free text to parse for symptoms (if symptoms not given).",
+        max_length=MAX_INPUT_CHARACTERS,
+        description=(
+            f"Free text to parse for symptoms (if symptoms not given); up to "
+            f"{MAX_INPUT_CHARACTERS:,} characters and {MAX_MODEL_TOKENS} model "
+            "tokens, including special tokens."
+        ),
     )
-    symptoms: list[str] | None = Field(
+    symptoms: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
         default=None,
+        max_length=50,
         description="Explicit canonical symptom names (skips parsing).",
     )
 
@@ -301,6 +326,13 @@ def get_pipeline(request: Request) -> PredictionPipeline:
         raise HTTPException(
             status_code=503, detail="Prediction model is not configured."
         ) from None
+
+
+def _parse_with_input_limit(pipeline: PredictionPipeline, text: str) -> ParseResult:
+    try:
+        return pipeline.parse(text)
+    except PredictionInputTooLong as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def get_knowledge() -> DiseaseKnowledgeBase:
@@ -413,7 +445,10 @@ def predict(
     follow_up: FollowUpService = Depends(get_follow_up_service),  # noqa: B008
     engine: RedFlagEngine = Depends(get_red_flag_engine),  # noqa: B008
 ) -> PredictResponse:
-    parse_result, predictions = pipeline.predict_detailed(request.text)
+    try:
+        parse_result, predictions = pipeline.predict_detailed(request.text)
+    except PredictionInputTooLong as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if not parse_result.active_symptoms():
         raise HTTPException(
@@ -573,7 +608,7 @@ def map_symptoms(
     Wraps the existing parser so callers can inspect what symptoms were
     extracted (and which were negated) without running the classifier.
     """
-    parse_result = pipeline.parse(request.text)
+    parse_result = _parse_with_input_limit(pipeline, request.text)
 
     if not parse_result.active_symptoms():
         raise HTTPException(
@@ -611,7 +646,7 @@ def red_flags_check(
     if request.symptoms is not None:
         active = request.symptoms
     elif request.text:
-        active = pipeline.parse(request.text).active_symptoms()
+        active = _parse_with_input_limit(pipeline, request.text).active_symptoms()
     else:
         raise HTTPException(
             status_code=422,
