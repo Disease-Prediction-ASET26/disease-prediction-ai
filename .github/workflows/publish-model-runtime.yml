@@ -29,7 +29,7 @@ on:
           - dev
           - prod
       ai_base_image:
-        description: Multi-platform AI base image pinned by version tag and sha256 digest
+        description: AI base image pinned by version tag and sha256 digest
         required: true
         type: string
       classifier_image:
@@ -54,6 +54,7 @@ jobs:
     # Reusable workflow calls may retain the caller's event context; validate their source and channel below.
     if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && ((inputs.channel == 'dev' && github.ref == 'refs/heads/develop') || (inputs.channel == 'prod' && github.ref == 'refs/heads/main'))) || (github.event_name != 'workflow_run' && github.event_name != 'workflow_dispatch') }}
     outputs:
+      architectures: ${{ steps.platforms.outputs.architectures }}
       channel: ${{ steps.target.outputs.channel }}
       base-image: ${{ steps.target.outputs.base-image }}
       classifier-image: ${{ steps.target.outputs.classifier-image }}
@@ -69,6 +70,10 @@ jobs:
       contents: read
       packages: read
     steps:
+      - name: Select runtime platforms
+        id: platforms
+        # Add arm64 here and to the AI base workflow before re-enabling it.
+        run: echo 'architectures=["amd64"]' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.source_revision || github.sha }}
@@ -90,6 +95,7 @@ jobs:
         id: target
         env:
           EVENT_NAME: ${{ github.event_name }}
+          ARCHITECTURES: ${{ steps.platforms.outputs.architectures }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_BASE_IMAGE: ${{ inputs.ai_base_image }}
           INPUT_CLASSIFIER_IMAGE: ${{ inputs.classifier_image }}
@@ -169,22 +175,26 @@ jobs:
           docker buildx imagetools inspect "$base_image" --raw > /tmp/base-manifest.json
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
           manifest = json.loads(Path('/tmp/base-manifest.json').read_text())
           platforms = {(item.get('platform', {}).get('os'), item.get('platform', {}).get('architecture'))
                        for item in manifest.get('manifests', [])}
-          required = {('linux', 'amd64'), ('linux', 'arm64')}
-          if not required.issubset(platforms):
-              raise SystemExit(f'Base image must contain both Linux platforms: {required}')
+          required = {('linux', arch) for arch in json.loads(os.environ['ARCHITECTURES'])}
+          if not required or not required.issubset(platforms):
+              raise SystemExit(f'Base image lacks required Linux platforms: {required}')
           PY
           docker buildx imagetools inspect "$base_image" --format '{{json .Image}}' > /tmp/base-configs.json
           python3 - "$source_revision" "$GITHUB_REPOSITORY" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
           revision, repository = sys.argv[1:]
           images = json.loads(Path('/tmp/base-configs.json').read_text())
-          for platform in ('linux/amd64', 'linux/arm64'):
+          if 'config' in images:
+              images = {f"{images.get('os')}/{images.get('architecture')}": images}
+          for platform in ('linux/' + arch for arch in json.loads(os.environ['ARCHITECTURES'])):
               labels = images.get(platform, {}).get('config', {}).get('Labels', {})
               if (labels.get('org.opencontainers.image.revision') != revision or
                   labels.get('org.opencontainers.image.source') != f'https://github.com/{repository}'):
@@ -239,12 +249,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(needs.prepare.outputs.architectures) }}
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -286,6 +292,18 @@ jobs:
           printf '%s  %s\n' "$checksum" /tmp/trivy.tar.gz | sha256sum --check
           tar -xzf /tmp/trivy.tar.gz -C /tmp/disease-prediction-tools trivy
           echo /tmp/disease-prediction-tools >> "$GITHUB_PATH"
+      # Only the public, pinned model-assets stage is exported. Do not cache the
+      # reviewed classifier or the resulting private runtime image in Actions.
+      - name: Warm model assets cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.model-runtime
+          target: model-assets
+          platforms: linux/${{ matrix.arch }}
+          build-args: AI_BASE_IMAGE=${{ needs.prepare.outputs.base-image }}
+          cache-from: type=gha,scope=model-assets-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=model-assets-${{ matrix.arch }},ignore-error=true
       - name: Build, scan, and check offline inference
         id: publish
         env:
@@ -337,16 +355,21 @@ jobs:
         id: index
         env:
           CHANNEL: ${{ needs.prepare.outputs.channel }}
+          ARCHITECTURES: ${{ needs.prepare.outputs.architectures }}
           IMAGE_TAG: ${{ needs.prepare.outputs.image-tag }}
           IMAGE_VERSION: ${{ needs.prepare.outputs.version }}
           SOURCE_REVISION: ${{ needs.prepare.outputs.source-revision }}
         run: |
           set -euo pipefail
           image=ghcr.io/disease-prediction-aset26/disease-prediction-ai-runtime
-          amd64="$(cat digests/runtime-amd64/image-ref.txt)"
-          arm64="$(cat digests/runtime-arm64/image-ref.txt)"
-          for ref in "$amd64" "$arm64"; do
+          mapfile -t architectures < <(python3 -c 'import json,os; print("\n".join(json.loads(os.environ["ARCHITECTURES"])))')
+          (( ${#architectures[@]} > 0 ))
+          refs=()
+          for arch in "${architectures[@]}"; do
+            [[ "$arch" == amd64 || "$arch" == arm64 ]]
+            ref="$(cat "digests/runtime-$arch/image-ref.txt")"
             [[ "$ref" == "$image"@sha256:* && "$ref" =~ @sha256:[0-9a-f]{64}$ ]]
+            refs+=("$ref")
           done
           [[ "$IMAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if [[ "$CHANNEL" == prod ]]; then
@@ -356,21 +379,20 @@ jobs:
           fi
           verify_index() {
             local checked_digest="$1"
-            local expected_amd64="${amd64##*@}"
-            local expected_arm64="${arm64##*@}"
             docker buildx imagetools inspect "$image@$checked_digest" --raw > /tmp/runtime-manifest.json
-            python3 - "$expected_amd64" "$expected_arm64" <<'PY'
+            python3 - "${refs[@]}" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
           manifest = json.loads(Path('/tmp/runtime-manifest.json').read_text())
-          expected = {
-              ('linux', 'amd64'): sys.argv[1],
-              ('linux', 'arm64'): sys.argv[2],
-          }
+          architectures = json.loads(os.environ['ARCHITECTURES'])
+          if len(set(architectures)) != len(architectures) or len(architectures) != len(sys.argv[1:]):
+              raise SystemExit('Invalid runtime architectures')
+          expected = {('linux', arch): ref.rsplit('@', 1)[1] for arch, ref in zip(architectures, sys.argv[1:])}
           descriptors = manifest.get('manifests')
           if not isinstance(descriptors, list) or len(descriptors) != len(expected):
-              raise SystemExit('Published image index must contain exactly two platform manifests')
+              raise SystemExit('Published image index has an unexpected number of platforms')
           actual = {}
           for descriptor in descriptors:
               platform = descriptor.get('platform', {})
@@ -384,11 +406,14 @@ jobs:
             docker buildx imagetools inspect "$image@$checked_digest" --format '{{json .Image}}' > /tmp/runtime-configs.json
             python3 - "$IMAGE_TAG" "$SOURCE_REVISION" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
           version, revision = sys.argv[1:]
           images = json.loads(Path('/tmp/runtime-configs.json').read_text())
-          for platform in ('linux/amd64', 'linux/arm64'):
+          if 'config' in images:
+              images = {f"{images.get('os')}/{images.get('architecture')}": images}
+          for platform in ('linux/' + arch for arch in json.loads(os.environ['ARCHITECTURES'])):
               labels = images.get(platform, {}).get('config', {}).get('Labels', {})
               if (labels.get('org.opencontainers.image.version') != version or
                   labels.get('org.opencontainers.image.revision') != revision):
@@ -396,7 +421,7 @@ jobs:
           PY
           }
           candidate_tag="stage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-index"
-          docker buildx imagetools create --tag "$image:$candidate_tag" "$amd64" "$arm64"
+          docker buildx imagetools create --tag "$image:$candidate_tag" "${refs[@]}"
           candidate_digest="$(docker buildx imagetools inspect "$image:$candidate_tag" | awk '/^Digest:/ {print $2; exit}')"
           [[ "$candidate_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           verify_index "$candidate_digest"
@@ -416,7 +441,7 @@ jobs:
               printf '%s\n' "$existing_output" >&2
               exit 1
             fi
-            docker buildx imagetools create --tag "$final_ref" "$amd64" "$arm64"
+            docker buildx imagetools create --tag "$final_ref" "${refs[@]}"
             digest="$(docker buildx imagetools inspect "$final_ref" | awk '/^Digest:/ {print $2; exit}')"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             if [[ "$digest" != "$candidate_digest" ]]; then
