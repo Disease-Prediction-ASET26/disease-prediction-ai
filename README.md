@@ -293,7 +293,7 @@ values without a `v` prefix or build metadata. Bump it on `main` whenever a new
 production image is needed.
 
 The workflow publishes `X.Y.Z` from `main` and
-`X.Y.Z-dev.<7-character-commit>.<run-id>.<attempt>` from `develop`. Runtime
+`X.Y.Z-dev.g<7-character-commit>.<run-id>.<attempt>` from `develop`. Runtime
 images are deployed as
 `ghcr.io/disease-prediction-aset26/disease-prediction-ai-runtime:<tag>@sha256:<digest>`.
 The tag identifies the release; the digest pins the exact image index. The

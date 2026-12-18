@@ -321,13 +321,14 @@ jobs:
       - name: Save platform digest
         env:
           IMAGE_REF: ${{ steps.publish.outputs.image-ref }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$IMAGE_REF" > image-ref.txt
+          printf '%s\n' "$IMAGE_REF" > "image-ref-$ARCH.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-${{ matrix.arch }}
-          path: image-ref.txt
+          path: image-ref-${{ matrix.arch }}.txt
           retention-days: 1
           if-no-files-found: error
 
@@ -346,6 +347,7 @@ jobs:
         with:
           pattern: runtime-*
           path: digests
+          merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -368,7 +370,7 @@ jobs:
           refs=()
           for arch in "${architectures[@]}"; do
             [[ "$arch" == amd64 || "$arch" == arm64 ]]
-            ref="$(cat "digests/runtime-$arch/image-ref.txt")"
+            ref="$(cat "digests/image-ref-$arch.txt")"
             [[ "$ref" == "$image"@sha256:* && "$ref" =~ @sha256:[0-9a-f]{64}$ ]]
             refs+=("$ref")
           done
@@ -586,7 +588,7 @@ jobs:
           printf 'number=%s\nhead-sha=%s\n' "$number" "$head_sha" >> "$GITHUB_OUTPUT"
       - name: Merge the validated GitOps update
         if: ${{ steps.gitops-pr.outputs.number != '' }}
-        uses: Disease-Prediction-ASET26/disease-prediction-ci/actions/merge-gitops@232127f9fba5453aac7db4c00f1f9fe8a2014f71
+        uses: Disease-Prediction-ASET26/disease-prediction-ci/actions/merge-gitops@f6a1a9b75b2a9ca0483a94e4d8019d27aa5314e6
         with:
           token: ${{ steps.gitops-token.outputs.token }}
           number: ${{ steps.gitops-pr.outputs.number }}

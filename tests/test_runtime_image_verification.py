@@ -35,6 +35,41 @@ def run_check(filename, data, *args, architectures=("amd64",)):
 
 
 class RuntimeImageVerificationTests(unittest.TestCase):
+    def test_digest_artifacts_are_read_for_one_or_two_platforms(self):
+        self.assertIn(
+            "pattern: runtime-*\n          path: digests\n          merge-multiple: true",
+            WORKFLOW,
+        )
+        start = WORKFLOW.index(
+            "          image=ghcr.io/disease-prediction-aset26/disease-prediction-ai-runtime\n",
+            WORKFLOW.index("name: Publish the tested image index"),
+        )
+        end = WORKFLOW.index('          [[ "$IMAGE_VERSION"', start)
+        script = "\n".join(
+            line.removeprefix("          ") for line in WORKFLOW[start:end].splitlines()
+        )
+        script += '\nprintf "%s\\n" "${refs[@]}"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "digests"
+            path.mkdir()
+            image = "ghcr.io/disease-prediction-aset26/disease-prediction-ai-runtime@sha256:"
+            (path / "image-ref-amd64.txt").write_text(image + "a" * 64)
+            (path / "image-ref-arm64.txt").write_text(image + "b" * 64)
+            for architectures in (("amd64",), ("amd64", "arm64")):
+                with self.subTest(architectures=architectures):
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", script],
+                        cwd=directory,
+                        env={**os.environ, "ARCHITECTURES": json.dumps(architectures)},
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        len(result.stdout.splitlines()), len(architectures)
+                    )
+
     def test_base_platforms_follow_selection(self):
         manifest = {
             "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]
