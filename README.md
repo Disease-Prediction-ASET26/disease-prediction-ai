@@ -783,9 +783,9 @@ run metadata with values from a successful build of the same source revision:
 
 ```sh
 docker login ghcr.io
-MODEL_VERSION=0.1.2-dev.<short-sha>.<run-id>.<attempt> \
+MODEL_VERSION=0.1.2-dev.g<short-sha>.<run-id>.<attempt> \
 scripts/publish-model-runtime.sh dev \
-  ghcr.io/disease-prediction-aset26/disease-prediction-ai-dev:0.1.2-dev.<short-sha>.<run-id>.<attempt>@sha256:<base-digest> \
+  ghcr.io/disease-prediction-aset26/disease-prediction-ai-dev:0.1.2-dev.g<short-sha>.<run-id>.<attempt>@sha256:<base-digest> \
   amd64 stage-<run-id>-amd64 models
 ```
 
