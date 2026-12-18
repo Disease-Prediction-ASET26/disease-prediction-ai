@@ -152,6 +152,7 @@ cp "$manifest_path" "$context/best.manifest.json"
 cp "$associations_path" "$context/associations.json"
 cp "$knowledge_path" "$context/disease_knowledge.json"
 
+phase_start=$SECONDS
 docker buildx build \
   --platform "linux/$arch" \
   --load \
@@ -168,6 +169,8 @@ docker buildx build \
   --tag "$image:$tag" \
   "$context"
 
+printf "Runtime image build: %ss\n" "$((SECONDS - phase_start))"
+phase_start=$SECONDS
 trivy image \
   --scanners vuln \
   --severity HIGH,CRITICAL \
@@ -176,6 +179,8 @@ trivy image \
   --no-progress \
   "$image:$tag"
 
+printf "Runtime vulnerability scan: %ss\n" "$((SECONDS - phase_start))"
+phase_start=$SECONDS
 # Exercise the real classifier and parser without network access. This catches
 # an incompatible runtime or missing model files before the image is published.
 docker run --rm -i --network none --platform "linux/$arch" \
@@ -201,7 +206,10 @@ if not knowledge.has(predictions[0].disease_name):
 print("Offline model readiness, prediction, associations and knowledge succeeded")
 PY
 
+printf "Offline inference check: %ss\n" "$((SECONDS - phase_start))"
+phase_start=$SECONDS
 docker push "$image:$tag"
+printf "Runtime image push: %ss\n" "$((SECONDS - phase_start))"
 digest="$(docker buildx imagetools inspect "$image:$tag" | awk '/^Digest:/ {print $2; exit}')"
 if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "Registry did not return a valid image digest." >&2

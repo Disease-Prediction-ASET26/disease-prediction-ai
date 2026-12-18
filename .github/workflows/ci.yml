@@ -208,27 +208,19 @@ jobs:
       build-artifact: ''
   containerize:
     name: containerize / scan
-    if: ${{ !cancelled() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name
-      == github.repository) && github.event.action != 'closed') && !contains(needs.*.result,
-      'failure') && !contains(needs.*.result, 'cancelled') && needs['workflow-lint'].result == 'success' && needs['secret-scan'].result == 'success' && needs.changes.outputs.containerize == 'true' && (needs.changes.outputs.lint != 'true' || needs.lint.result == 'success') && (needs.changes.outputs.build != 'true' || needs.build.result == 'success') && (needs.changes.outputs.unit_test != 'true' || needs['unit-test'].result == 'success') && (needs.changes.outputs.owasp != 'true' || needs.owasp.result == 'success') && (!(vars.SONAR_ENABLED
-      == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || needs.sonarqube.result
-      == 'success') }}
-    needs:
-    - changes
-    - workflow-lint
-    - secret-scan
-    - lint
-    - build
-    - unit-test
-    - integration-test
-    - sonarqube
-    - owasp
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@a65b68afb7c633b7fa814d12be4ac4b88081429a # automatic SemVer publisher
+    if: ${{ needs.changes.outputs.containerize == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.action != 'closed' }}
+    needs: changes
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/container.yml@f6a1a9b75b2a9ca0483a94e4d8019d27aa5314e6 # parallel image checks
     permissions:
+      actions: read
       contents: read
       packages: write
       pull-requests: read
     with:
+      # Add the other platform here when its deployment needs it.
+      architectures: amd64
+      ready-job: changes
+      required-jobs: ${{ format('["workflow-lint","secret-scan / secret-scan"{0}{1}{2}{3}{4}{5}]', needs.changes.outputs.lint == 'true' && ',"lint"' || '', needs.changes.outputs.build == 'true' && ',"build"' || '', needs.changes.outputs.unit_test == 'true' && ',"unit-test"' || '', needs.changes.outputs.owasp == 'true' && ',"owasp / owasp"' || '', (vars.SONAR_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && ',"sonarqube"' || '', '') }}
       build-artifact: ''
       dev-dockerfile: Dockerfile.dev
       production-dockerfile: Dockerfile.prod

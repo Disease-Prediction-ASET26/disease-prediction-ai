@@ -296,7 +296,11 @@ The workflow publishes `X.Y.Z` from `main` and
 `X.Y.Z-dev.<7-character-commit>.<run-id>.<attempt>` from `develop`. Runtime
 images are deployed as
 `ghcr.io/disease-prediction-aset26/disease-prediction-ai-runtime:<tag>@sha256:<digest>`.
-The tag identifies the release; the digest pins the exact multi-platform image.
+The tag identifies the release; the digest pins the exact image index. The
+Proxmox runtime and its AI base currently build Linux AMD64. To restore ARM64,
+add it in both `.github/workflows/ci.yml` and the `architectures` platform selection step in
+`.github/workflows/publish-model-runtime.yml`, then verify both images and the
+target nodes before deployment.
 The workflow refuses to retarget an existing tag to different content. It
 does not publish model-runtime images for pull requests; the shared AI base
 image workflow handles its own pull-request previews and cleanup.
@@ -346,8 +350,7 @@ Subsequent changes merged into `develop` rebuild the dev runtime as part of that
 CI run. Changes promoted to `main` rebuild the production runtime after main CI
 completes. Both paths use the base image from the matching CI revision. To rerun
 a release manually, select the matching branch and channel and supply the base
-image from that branch's current CI run. Both image architectures must match the
-current source revision. The source runtime image and classifier checksum must
+image from that branch's current CI run. Each enabled image architecture must match the current source revision. The source runtime image and classifier checksum must
 match the environment's release file. Releases for each environment run one at
 a time, and pending releases wait in a queue. A failed GitOps check leaves its
 pull request open for inspection. The workflow refuses to deploy an outdated
@@ -719,6 +722,11 @@ request in [HTTP API](#http-api) to port `18000`. Stop with Ctrl+C. To check
 
 ### How the model runtime is built
 
+CI caches only the public, pinned model-assets build stage in the GitHub Actions
+cache. It does not cache the reviewed classifier or the resulting private
+runtime image. The job log reports build, scan, offline test, and push times.
+Cache export is optional; a cache miss builds the assets again.
+
 `Dockerfile.model-runtime` takes an existing API base image through the required
 `AI_BASE_IMAGE` build argument. Its asset stage downloads the exact
 ClinicalBERT and MiniLM files and revisions listed in `model-assets.json`. The
@@ -789,8 +797,8 @@ revision.
 The script checks the artifact manifest, downloads pinned inference files,
 scans for fixable HIGH and CRITICAL vulnerabilities, runs a prediction without
 network access, and publishes the tested image. Record its printed digest for
-the GitHub release workflow. The workflow builds and checks both architectures
-and publishes their combined image index. GitOps stores the release tag and
+the GitHub release workflow. The workflow builds and checks each enabled architecture
+and publishes its verified image index. GitOps stores the release tag and
 resulting index digest together. Keep the source dataset in the ignored
 `data/` directory and never include it in the runtime image.
 
