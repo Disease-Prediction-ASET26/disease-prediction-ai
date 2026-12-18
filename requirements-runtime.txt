@@ -2,7 +2,7 @@
 fastapi==0.162.4
 uvicorn==0.54.0
 scikit-learn==1.9.1
-pydantic==2.14.1
+pydantic==2.14.4
 transformers==5.10.4
 torch==2.15.0
 spacy==3.7.5
