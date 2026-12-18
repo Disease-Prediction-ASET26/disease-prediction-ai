@@ -41,7 +41,7 @@ base_tag="${base_image#"$expected_base:"}"
 base_tag="${base_tag%@sha256:*}"
 model_source_revision="$(git -C "$repo_dir" rev-parse HEAD)"
 stable_semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-dev_semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev\.([0-9a-f]{7})\.[1-9][0-9]*\.[1-9][0-9]*$'
+dev_semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev\.g?([0-9a-f]{7})\.[1-9][0-9]*\.[1-9][0-9]*$'
 if [[ "$channel" == prod ]]; then
   if [[ ! "$model_version" =~ $stable_semver_re || "$base_tag" != "$model_version" ]]; then
     echo "Production base and runtime tags must use the same stable SemVer version." >&2
@@ -49,7 +49,7 @@ if [[ "$channel" == prod ]]; then
   fi
 else
   if [[ ! "$model_version" =~ $dev_semver_re ]]; then
-    echo "Development runtime version must use X.Y.Z-dev.<shortsha>.<run>.<attempt>." >&2
+    echo "Development runtime version must use X.Y.Z-dev.g<shortsha>.<run>.<attempt>." >&2
     exit 2
   fi
   model_short_revision="${BASH_REMATCH[4]}"
@@ -58,11 +58,13 @@ else
     exit 2
   fi
   base_tag_prefix="${model_version%.*.*}"
-  if [[ "$base_tag" != "$base_tag_prefix."* ]]; then
+  base_tag_prefix="${base_tag_prefix/-dev.g/-dev.}"
+  normalized_base_tag="${base_tag/-dev.g/-dev.}"
+  if [[ "$normalized_base_tag" != "$base_tag_prefix."* ]]; then
     echo "Development base tag does not match the runtime version and source revision." >&2
     exit 2
   fi
-  base_tag_run="${base_tag#"$base_tag_prefix."}"
+  base_tag_run="${normalized_base_tag#"$base_tag_prefix."}"
   if [[ ! "$base_tag_run" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ]]; then
     echo "Development base tag must end with a run ID and attempt." >&2
     exit 2
