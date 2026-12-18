@@ -72,7 +72,7 @@ jobs:
   secret-scan:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.action != 'closed' }}
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/secret-scan.yml@7b4c5ee7f2edbe883419d556ba6f4c702fa48f0f # shared secret scan
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/secret-scan.yml@2503da055c64ada2a1d34c9a96a3b57532620c2e # shared secret scan
     permissions:
       contents: read
   lint:
