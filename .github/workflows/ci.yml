@@ -199,7 +199,7 @@ jobs:
     needs:
     - changes
     - build
-    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/dependency-scan.yml@fcc942bf43906f471e09e61036b265ed68c3bc08 # shared advisory policy
+    uses: Disease-Prediction-ASET26/disease-prediction-ci/.github/workflows/dependency-scan.yml@6f60c79ea5b40391c705b4c2dae2e3bf1bf8cc6e # shared advisory policy
     permissions:
       contents: read
       packages: read
