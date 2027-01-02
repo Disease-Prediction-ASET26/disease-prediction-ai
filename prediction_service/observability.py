@@ -8,6 +8,7 @@ exception messages and baggage are never passed to the telemetry SDK.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from collections.abc import Iterator
@@ -36,6 +37,7 @@ _METRIC_ROUTES = tuple(
 )
 _METHODS = ("GET", "POST", "OTHER")
 _STATUS_CLASSES = ("1xx", "2xx", "3xx", "4xx", "5xx")
+_DEPLOYMENT_ENVIRONMENTS = frozenset({"development", "production", "local"})
 _STAGES = frozenset(
     {"parsing", "extraction", "negation", "linking", "classification", "enrichment"}
 )
@@ -77,6 +79,8 @@ for _method in _METHODS:
             _REQUESTS.labels(method=_method, route=_route, status=_status)
 _LOGGER = logging.getLogger("uvicorn.error")
 _PACKAGE_DIR = Path(__file__).resolve().parent
+_READINESS_FAILURE_KEY = "prediction.observability.readiness_failure"
+_MODEL_FAILURE_KEY = "prediction.observability.model_failure"
 _SAFE_EXCEPTION_TYPES = frozenset(
     {
         "ArithmeticError",
@@ -99,6 +103,30 @@ _SAFE_EXCEPTION_TYPES = frozenset(
         "ValueError",
     }
 )
+_MAX_LOG_DURATION_MS = 999_999_999
+
+
+def _safe_duration_ms(elapsed_seconds: float) -> int:
+    """Return a non-negative, bounded duration value for request logs."""
+    elapsed_ms = elapsed_seconds * 1000
+    if math.isnan(elapsed_ms) or elapsed_ms < 0:
+        return 0
+    if math.isinf(elapsed_ms):
+        return _MAX_LOG_DURATION_MS if elapsed_ms > 0 else 0
+    return min(int(elapsed_ms), _MAX_LOG_DURATION_MS)
+
+
+def _trace_resource() -> Resource:
+    """Return trace identity fields with a bounded deployment environment."""
+    environment = os.getenv("DEPLOYMENT_ENVIRONMENT", "local")
+    if environment not in _DEPLOYMENT_ENVIRONMENTS:
+        environment = "unknown"
+    return Resource.create(
+        {
+            "service.name": "ai",
+            "deployment.environment.name": environment,
+        }
+    )
 
 
 def _safe_http_status(status: object) -> int:
@@ -140,6 +168,18 @@ def _safe_exception_type(error_type) -> str:
 
 def _safe_error_details(error_type, tb: TracebackType | None) -> tuple[str, str]:
     return _safe_exception_type(error_type), _safe_error_location(tb)
+
+
+def record_readiness_failure(scope: dict, error: Exception) -> None:
+    """Store bounded readiness diagnostics for the request completion log."""
+    scope[_READINESS_FAILURE_KEY] = _safe_error_details(
+        type(error), error.__traceback__
+    )
+
+
+def record_model_failure(scope: dict, error: Exception) -> None:
+    """Store bounded model setup diagnostics for the request completion log."""
+    scope[_MODEL_FAILURE_KEY] = _safe_error_details(type(error), error.__traceback__)
 
 
 class _SafeServerErrorFilter(logging.Filter):
@@ -262,11 +302,25 @@ class ObservabilityMiddleware:
                 raise
             if status >= 500:
                 _READINESS_FAILURES.inc()
-                _LOGGER.error(
-                    "readiness check failed route=/ready status=%s "
-                    "error_category=prediction_models_not_ready",
-                    status,
-                )
+                details = scope.pop(_READINESS_FAILURE_KEY, None)
+                if details is None:
+                    details = scope.pop(_MODEL_FAILURE_KEY, None)
+                if details is None:
+                    _LOGGER.error(
+                        "readiness check failed route=/ready status=%s "
+                        "error_category=prediction_models_not_ready",
+                        status,
+                    )
+                else:
+                    name, location = details
+                    _LOGGER.error(
+                        "readiness check failed route=/ready status=%s "
+                        "error_category=prediction_models_not_ready error_type=%s "
+                        "error_location=%s",
+                        status,
+                        name,
+                        location,
+                    )
             elif status >= 400:
                 # A rejected probe is useful context, but it does not mean the
                 # model service itself is unhealthy and must not page as ERROR.
@@ -330,7 +384,17 @@ class ObservabilityMiddleware:
                         # for server spans. Keep exception details on their
                         # separate safe attributes when a handler raised.
                         span.set_attribute("error.type", str(status))
-                    if not diagnostics:
+                    model_failure = scope.pop(_MODEL_FAILURE_KEY, None)
+                    if model_failure is not None and status >= 500:
+                        name, location = model_failure
+                        span.set_attribute("exception.type", name)
+                        span.set_attribute("exception.location", location)
+                        span.set_attribute("error.category", "model_not_configured")
+                        diagnostics = (
+                            " error_category=model_not_configured"
+                            f" error_type={name} error_location={location}"
+                        )
+                    elif not diagnostics:
                         # The middleware cannot distinguish an HTTPException from a
                         # handler that returns a 5xx response directly.
                         diagnostics = " error_category=handled_server_error"
@@ -338,8 +402,10 @@ class ObservabilityMiddleware:
                 _REQUESTS.labels(
                     method=method, route=route, status=_status_class(status)
                 ).inc()
+                elapsed_seconds = max(time.perf_counter() - started, 0.0)
+                duration_ms = _safe_duration_ms(elapsed_seconds)
                 _REQUEST_DURATION.labels(method=method, route=route).observe(
-                    time.perf_counter() - started, exemplar=_exemplar()
+                    elapsed_seconds, exemplar=_exemplar()
                 )
                 context = span.get_span_context()
                 if (
@@ -349,11 +415,12 @@ class ObservabilityMiddleware:
                 ):
                     log = _LOGGER.error if is_error else _LOGGER.info
                     log(
-                        "request completed method=%s route=%s status=%s error=%s%s trace_id=%032x span_id=%016x",
+                        "request completed method=%s route=%s status=%s error=%s duration_ms=%s%s trace_id=%032x span_id=%016x",
                         method,
                         route,
                         status,
                         str(is_error).lower(),
+                        duration_ms,
                         diagnostics,
                         context.trace_id,
                         context.span_id,
@@ -361,11 +428,12 @@ class ObservabilityMiddleware:
                 else:
                     log = _LOGGER.error if is_error else _LOGGER.info
                     log(
-                        "request completed method=%s route=%s status=%s error=%s%s",
+                        "request completed method=%s route=%s status=%s error=%s duration_ms=%s%s",
                         method,
                         route,
                         status,
                         str(is_error).lower(),
+                        duration_ms,
                         diagnostics,
                     )
 
@@ -379,14 +447,7 @@ def start_observability():
             raise ValueError("TRACING_SAMPLE_RATE must be between 0 and 1")
         provider = TracerProvider(
             sampler=ParentBased(TraceIdRatioBased(rate)),
-            resource=Resource.create(
-                {
-                    "service.name": "disease-prediction-ai",
-                    "deployment.environment.name": os.getenv(
-                        "DEPLOYMENT_ENVIRONMENT", "local"
-                    ),
-                }
-            ),
+            resource=_trace_resource(),
         )
         exporter = OTLPSpanExporter(
             endpoint=os.getenv("TRACING_ENDPOINT", "http://localhost:4318/v1/traces"),

@@ -35,28 +35,16 @@ def main() -> None:
     parser = build_parser()
     result = parser.parse(TEST_TEXT)
 
-    print("Input:")
-    print(f"  {result.raw_text}\n")
-
-    print("Extracted entities (NER):")
-    for ent in result.entities:
-        flag = "NEGATED" if ent.is_negated else "affirmed"
-        print(f"  [{flag:8}] {ent.text!r}  ({ent.label}, score={ent.score:.2f})")
-
-    print("\nLinked active symptoms (affirmed only):")
-    for link in result.linked:
-        print(
-            f"  {link.source_text!r} -> {link.canonical_symptom!r} "
-            f"({link.method}, sim={link.similarity:.2f}, weight={link.severity_weight})"
-        )
-
-    active = [(i, v) for i, v in enumerate(result.feature_vector) if v]
-    print(f"\nFeature vector length: {len(result.feature_vector)}")
-    print(f"Active (index, weight): {active}")
-    print(f"Active symptoms: {result.active_symptoms()}")
-
-    entries = result.to_symptom_entries()
-    print(f"\nSymptomEntryDTO objects ready for DiseaseClassifier: {len(entries)}")
+    # This demo runs beside the normal application logs in some environments.
+    # Report aggregate pipeline health only; never print text or extracted
+    # clinical concepts that a caller might later replace with real input.
+    print("Parser demonstration completed.")
+    print(f"  extracted_entity_count: {len(result.entities)}")
+    print(f"  linked_entity_count: {len(result.linked)}")
+    print(f"  feature_vector_length: {len(result.feature_vector)}")
+    print(
+        f"  active_feature_count: {sum(bool(weight) for weight in result.feature_vector)}"
+    )
 
 
 if __name__ == "__main__":

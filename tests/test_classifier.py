@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from prediction_service.classifier import (
+    CalibratedStrategy,
     DecisionTreeStrategy,
     DiseaseClassifier,
     KNNStrategy,
@@ -39,6 +40,34 @@ def make_entry(canonical_symptom: str, severity: Severity = Severity.MODERATE):
         is_mapped=True,
         canonical_symptom=canonical_symptom,
     )
+
+
+class FixedEstimator:
+    classes_ = ("A", "B", "C", "D", "E", "F")
+
+    def predict_proba(self, features):
+        return [[0.10, 0.30, 0.05, 0.25, 0.12, 0.18]]
+
+
+@pytest.mark.parametrize("strategy_cls", STRATEGIES)
+def test_default_limit_returns_five_highest_probabilities(strategy_cls):
+    strategy = strategy_cls(estimator=FixedEstimator())
+    predictions = strategy.classify([make_entry("cough")])
+    assert [p.disease_name for p in predictions] == ["B", "D", "F", "E", "A"]
+
+
+def test_calibrated_limit_inherits_base_unless_overridden():
+    base = DecisionTreeStrategy(top_k=2)
+    # Give each class two examples for two-fold calibration.
+    labels = list(CANONICAL_SYMPTOMS[:6]) * 2
+    features = [encode_entries([make_entry(label)]) for label in labels]
+    for strategy, limit in (
+        (base, 2),
+        (CalibratedStrategy(base, cv=2), 2),
+        (CalibratedStrategy(base, cv=2, top_k=3), 3),
+    ):
+        strategy.fit(features, labels)
+        assert len(strategy.classify([make_entry("cough")])) == limit
 
 
 def tiny_training_set():

@@ -11,6 +11,8 @@ from .observability import stage
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+DEFAULT_TOP_K = 5
+
 
 class ClassifierStrategy(ABC):
     @abstractmethod
@@ -25,7 +27,9 @@ class SklearnStrategy(ClassifierStrategy):
     model's class probabilities into ranked :class:`DiseasePrediction` objects.
     """
 
-    def __init__(self, estimator: Any | None = None, *, top_k: int = 5) -> None:
+    def __init__(
+        self, estimator: Any | None = None, *, top_k: int = DEFAULT_TOP_K
+    ) -> None:
         self._estimator = estimator or self._build_estimator()
         self._top_k = top_k
         self._fitted = estimator is not None
@@ -95,7 +99,7 @@ class RandomForestStrategy(SklearnStrategy):
         self,
         estimator: Any | None = None,
         *,
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         n_estimators: int = 200,
         random_state: int = 42,
     ) -> None:
@@ -117,7 +121,7 @@ class KNNStrategy(SklearnStrategy):
         self,
         estimator: Any | None = None,
         *,
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         n_neighbors: int = 5,
     ) -> None:
         self._n_neighbors = n_neighbors
@@ -134,7 +138,7 @@ class DecisionTreeStrategy(SklearnStrategy):
         self,
         estimator: Any | None = None,
         *,
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         random_state: int = 42,
     ) -> None:
         self._random_state = random_state

@@ -12,6 +12,14 @@ from .observability import stage
 from .severity import weight_for
 from .vocabulary import CANONICAL_SYMPTOMS, normalise_symptom
 
+MAX_MODEL_TOKENS = 512
+MAX_INPUT_CHARACTERS = 8_192
+
+
+class PredictionInputTooLong(ValueError):
+    """The input cannot be analysed completely within the model's input window."""
+
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -132,7 +140,46 @@ class ClinicalBertExtractor:
         """Load the NER model before the service accepts prediction traffic."""
         self._get_pipeline()
 
+    def validate_input(self, text: str) -> None:
+        """Reject text the NER model would otherwise silently truncate."""
+        if len(text) > MAX_INPUT_CHARACTERS:
+            raise PredictionInputTooLong(
+                f"The description is too long. Use at most {MAX_INPUT_CHARACTERS:,} "
+                "characters and try again."
+            )
+
+        ner = self._get_pipeline()
+        tokenizer = getattr(ner, "tokenizer", None)
+        if tokenizer is None:
+            return
+
+        encoded = tokenizer(
+            text,
+            add_special_tokens=True,
+            truncation=False,
+            return_attention_mask=False,
+        )
+        input_ids = encoded["input_ids"]
+        if input_ids and isinstance(input_ids[0], list):
+            input_ids = input_ids[0]
+
+        model_config = getattr(getattr(ner, "model", None), "config", None)
+        configured_limit = getattr(
+            model_config,
+            "max_position_embeddings",
+            getattr(tokenizer, "model_max_length", MAX_MODEL_TOKENS),
+        )
+        if not isinstance(configured_limit, int) or configured_limit <= 0:
+            configured_limit = MAX_MODEL_TOKENS
+        max_tokens = min(configured_limit, MAX_MODEL_TOKENS)
+        if len(input_ids) > max_tokens:
+            raise PredictionInputTooLong(
+                "The description is too long for complete analysis. Shorten it to "
+                f"at most {max_tokens} model tokens and try again."
+            )
+
     def extract(self, text: str) -> list[ExtractedEntity]:
+        self.validate_input(text)
         ner = self._get_pipeline()
         raw_spans = ner(text)
 

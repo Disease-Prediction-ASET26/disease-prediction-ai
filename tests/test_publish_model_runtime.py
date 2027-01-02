@@ -56,6 +56,13 @@ class PublishModelRuntimeBaseImageTests(unittest.TestCase):
         base = f"{DEV_REPOSITORY}:0.1.2-dev.{SHORT_REVISION}.12345.2@{DIGEST}"
         self.assert_base_accepted("dev", base, runtime_version)
 
+    def test_accepts_current_and_legacy_development_base_tags(self) -> None:
+        version = f"0.1.2-dev.g{SHORT_REVISION}.44400575595.1"
+        for prefix in ("", "g"):
+            with self.subTest(prefix=prefix):
+                base = f"{DEV_REPOSITORY}:0.1.2-dev.{prefix}{SHORT_REVISION}.12345.2@{DIGEST}"
+                self.assert_base_accepted("dev", base, version)
+
     def test_accepts_stable_tag_and_digest(self) -> None:
         base = f"{PROD_REPOSITORY}:0.1.2@{DIGEST}"
         self.assert_base_accepted("prod", base, "0.1.2")
